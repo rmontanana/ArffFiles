@@ -37,19 +37,49 @@ make clean
 ```
 
 ### Code Coverage
-Code coverage is enabled when building with `-D CODE_COVERAGE=ON` and `-D ENABLE_TESTING=ON`. Coverage reports are generated during test runs.
+Run `make coverage` (sets `-D CODE_COVERAGE=ON -D ENABLE_TESTING=ON`, runs the
+tests, and prints a per-file line-coverage table computed directly from the
+`.info` file). The test executable links the `ArffFiles` interface target so the
+header-only code is instrumented.
+
+> **Note on the `lcov --list` discrepancy:** lcov 2.0-1 (the version on this
+> machine) miscomputes the `--list` rate/columns, so `make coverage` derives the
+> numbers straight from the `LH`/`LF` records in the filtered `.info` instead.
+> `lcov --summary` agrees with this table; `lcov --list` does not — don't trust
+> the latter on lcov 2.0.
+
+**Current coverage: ~95% lines.** The remaining uncovered lines are unreachable
+by design and are intentionally left untested (no `LCOV_EXCL` markers, by
+project decision):
+- **Exception-cleanup landing pads** on the closing `}` of value-returning
+  functions (`trim`, `getData`, `ArffEncoder::encode`) — emitted by the
+  compiler, not reachable without throwing mid-function.
+- **Redundant defensive guards** already enforced upstream — e.g. the
+  "No attributes found" / empty-class-name throws inside `load()` (caught first
+  by `loadCommon`), the `feature == className_` `continue` (the class column is
+  removed before `preprocessDataset`), and the `numSamples == 0` /
+  `labelIndex < 0` / "Too many feature values" checks in `generateDataset`.
+- **Resource/filesystem safety paths** that need impractical inputs — files
+  >100 MB, >1,000,000 samples, and the `std::filesystem::filesystem_error`
+  `catch` blocks. The >10,000 feature limit *is* covered by a generated test.
 
 ## Architecture
 
 ### Core Components
 
-**Single Header Library**: `ArffFiles.hpp` contains the complete implementation.
+**Modular header-only library** under `include/ArffFiles/` (all in namespace `ArffFiles`):
+- `ArffFiles.hpp` — umbrella header that includes the three components below.
+- `ArffEncoder.hpp` — `ArffEncoder`, the categorical label factorizer.
+- `ArffData.hpp` — `ArffData` storage plus the `DataLayout` enum (FeatureMajor / SampleMajor).
+- `ArffFilesImpl.hpp` — `ArffFiles`, the reader, and the `ArffSummary` struct.
 
-**Main Class**: `ArffFiles`
+The generated `arffFiles_config.h` (from `config/config.h.in`) carries the version macros and `arffFiles_data_path`.
+
+**Main Class**: `ArffFiles::ArffFiles`
 - Header-only design for easy integration
-- Handles ARFF file parsing and data conversion
+- Delegates storage to `ArffData` and label encoding to `ArffEncoder`
 - Automatically determines numeric vs categorical features
-- Supports flexible class attribute positioning
+- Supports flexible class attribute positioning and selectable memory layout
 
 ### Key Methods
 - `load(fileName, classLast=true)`: Load with class attribute at end/beginning
@@ -80,4 +110,4 @@ Code coverage is enabled when building with `-D CODE_COVERAGE=ON` and `-D ENABLE
 The project includes a `conanfile.py` that:
 - Automatically extracts version from CMakeLists.txt
 - Packages as a header-only library
-- Exports only the main header file
+- Exports the modular `include/` tree plus the generated config header

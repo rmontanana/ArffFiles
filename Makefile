@@ -51,9 +51,37 @@ conan-build: ## Build Conan package locally
 	@conan create . --profile default
 	@echo ">>> Done";
 
+coverage: ## Run tests with code coverage report
+	@echo ">>> Building with code coverage...";
+	@if [ -d $(f_debug) ]; then rm -rf $(f_debug); fi
+	@mkdir $(f_debug); 
+	conan install . -of $(f_debug) -s build_type=Debug -b missing 
+	cmake -B $(f_debug) -S . -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=$(f_debug)/conan_toolchain.cmake -DENABLE_TESTING=ON -DCODE_COVERAGE=ON
+	cmake --build $(f_debug) -t $(test_targets) $(n_procs)
+	@echo ">>> Running tests for coverage...";
+	@cd $(f_debug)/tests && ./$(test_targets)
+	@echo ">>> Generating coverage data...";
+	@cd $(f_debug) && lcov --capture --directory . --output-file coverage.info >/dev/null 2>&1
+	@cd $(f_debug) && lcov --remove coverage.info '*/tests/*' '$(HOME)/.conan2/*' '/usr/*' --output-file coverage_filtered.info --ignore-errors unused >/dev/null 2>&1
+	@echo ""
+	@echo ">>> Library Files Coverage:"
+	@# Compute rates straight from the .info (LH=lines hit, LF=lines found).
+	@# lcov 2.0's --list miscomputes these columns, so we don't rely on it.
+	@cd $(f_debug) && awk -F: ' \
+		/^SF:/   { sf=$$2; sub(/.*\//,"",sf); if(!(sf in seen)){seen[sf]=1; order[++n]=sf} } \
+		/^LF:/   { lf[sf]+=$$2 } \
+		/^LH:/   { lh[sf]+=$$2 } \
+		END { \
+			printf "  %-22s %7s  %s\n", "File", "Lines", "Covered/Total"; \
+			printf "  %-22s %7s  %s\n", "----", "-----", "-------------"; \
+			for(i=1;i<=n;i++){ s=order[i]; r=(lf[s]?100*lh[s]/lf[s]:0); th+=lh[s]; tf+=lf[s]; \
+				printf "  %-22s %6.1f%%  %d/%d\n", s, r, lh[s], lf[s] } \
+			printf "  %-22s %6.1f%%  %d/%d\n", "TOTAL", (tf?100*th/tf:0), th, tf }' coverage_filtered.info
+	@echo ">>> Done";
+
 help: ## Show help message
 	@IFS=$$'\n' ; \
-	help_lines=(`fgrep -h "##" $(MAKEFILE_LIST) | fgrep -v fgrep | sed -e 's/\\$$//' | sed -e 's/##/:/'`); \
+	help_lines=(`grep -Fh "##" $(MAKEFILE_LIST) | grep -Fv grep | sed -e 's/\\$$//' | sed -e 's/##/:/'`); \
 	printf "%s\n\n" "Usage: make [task]"; \
 	printf "%-20s %s\n" "task" "help" ; \
 	printf "%-20s %s\n" "------" "----" ; \

@@ -2,8 +2,16 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
-#include "ArffFiles.hpp"
+#include "ArffFiles/ArffFiles.hpp"
 #include <iostream>
+#include <fstream>
+#include <filesystem>
+
+// The reader now lives in namespace ArffFiles; alias it for concise test code.
+using Arff = ArffFiles::ArffFiles;
+using ArffFiles::ArffEncoder;
+using ArffFiles::ArffData;
+using ArffFiles::DataLayout;
 
 class Paths {
 public:
@@ -26,12 +34,12 @@ public:
 
 TEST_CASE("Version Test", "[ArffFiles]")
 {
-    ArffFiles arff;
-    REQUIRE(arff.version() == "1.2.1");
+    Arff arff;
+    REQUIRE(arff.version() == "2.0.0");
 }
 TEST_CASE("Load Test", "[ArffFiles]")
 {
-    ArffFiles arff;
+    Arff arff;
     arff.load(Paths::datasets("iris"));
     REQUIRE(arff.getClassName() == "class");
     REQUIRE(arff.getClassType() == "{Iris-setosa,Iris-versicolor,Iris-virginica}");
@@ -74,7 +82,7 @@ TEST_CASE("Load Test", "[ArffFiles]")
 }
 TEST_CASE("Load with class name", "[ArffFiles]")
 {
-    ArffFiles arff;
+    Arff arff;
     arff.load(Paths::datasets("glass"), std::string("Type"));
     REQUIRE(arff.getClassName() == "Type");
     REQUIRE(arff.getClassType() == "{ 'build wind float', 'build wind non-float', 'vehic wind float', 'vehic wind non-float', containers, tableware, headlamps}");
@@ -110,7 +118,7 @@ TEST_CASE("Load with class name", "[ArffFiles]")
 }
 TEST_CASE("Load with class name as first attribute", "[ArffFiles]")
 {
-    ArffFiles arff;
+    Arff arff;
     arff.load(Paths::datasets("kdd_JapaneseVowels"), false);
     REQUIRE(arff.getClassName() == "speaker");
     auto expected = std::vector<std::vector<float>>{ {
@@ -130,7 +138,7 @@ TEST_CASE("Load with class name as first attribute", "[ArffFiles]")
 }
 TEST_CASE("Adult dataset", "[ArffFiles]")
 {
-    ArffFiles arff;
+    Arff arff;
     arff.load(Paths::datasets("adult"), std::string("class"));
     REQUIRE(arff.getClassName() == "class");
     REQUIRE(arff.getClassType() == "{ >50K, <=50K }");
@@ -160,7 +168,7 @@ TEST_CASE("Adult dataset", "[ArffFiles]")
 // Error Handling Tests
 TEST_CASE("Input Validation Errors", "[ArffFiles][Error]")
 {
-    ArffFiles arff;
+    Arff arff;
 
     SECTION("Empty filename")
     {
@@ -189,7 +197,7 @@ TEST_CASE("Input Validation Errors", "[ArffFiles][Error]")
 
 TEST_CASE("File Structure Validation Errors", "[ArffFiles][Error]")
 {
-    ArffFiles arff;
+    Arff arff;
 
     SECTION("No attributes defined")
     {
@@ -227,7 +235,7 @@ TEST_CASE("File Structure Validation Errors", "[ArffFiles][Error]")
 
 TEST_CASE("Data Parsing Validation Errors", "[ArffFiles][Error]")
 {
-    ArffFiles arff;
+    Arff arff;
 
     SECTION("Wrong number of tokens")
     {
@@ -261,7 +269,7 @@ TEST_CASE("Data Parsing Validation Errors", "[ArffFiles][Error]")
 
 TEST_CASE("Missing Value Detection", "[ArffFiles][MissingValues]")
 {
-    ArffFiles arff;
+    Arff arff;
 
     SECTION("Quoted question marks should not be treated as missing")
     {
@@ -274,7 +282,7 @@ TEST_CASE("Missing Value Detection", "[ArffFiles][MissingValues]")
 
 TEST_CASE("Path Validation Security", "[ArffFiles][Security]")
 {
-    ArffFiles arff;
+    Arff arff;
 
     SECTION("Path traversal attempts should be blocked")
     {
@@ -289,7 +297,7 @@ TEST_CASE("Path Validation Security", "[ArffFiles][Security]")
     {
         // Valid paths should still work and go through validation without issues
         // This verifies that our validation doesn't break normal functionality
-        REQUIRE_NOTHROW(ArffFiles::summary(Paths::datasets("iris")));
+        REQUIRE_NOTHROW(Arff::summary(Paths::datasets("iris")));
     }
 
     SECTION("Excessively long paths should be blocked")
@@ -302,17 +310,17 @@ TEST_CASE("Path Validation Security", "[ArffFiles][Security]")
 
     SECTION("Summary functions should also validate paths")
     {
-        REQUIRE_THROWS_AS(ArffFiles::summary("../../../etc/passwd"), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary("../../../etc/passwd"), "Path traversal detected in file path: ../../../etc/passwd");
+        REQUIRE_THROWS_AS(Arff::summary("../../../etc/passwd"), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary("../../../etc/passwd"), "Path traversal detected in file path: ../../../etc/passwd");
 
-        REQUIRE_THROWS_AS(ArffFiles::summary("../malicious.arff", "class"), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary("../malicious.arff", "class"), "Path traversal detected in file path: ../malicious.arff");
+        REQUIRE_THROWS_AS(Arff::summary("../malicious.arff", "class"), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary("../malicious.arff", "class"), "Path traversal detected in file path: ../malicious.arff");
     }
 
     SECTION("Valid relative paths should still work")
     {
         // This should NOT throw - valid relative paths are allowed
-        REQUIRE_NOTHROW(ArffFiles::summary(Paths::datasets("iris")));
+        REQUIRE_NOTHROW(Arff::summary(Paths::datasets("iris")));
     }
 }
 
@@ -320,7 +328,7 @@ TEST_CASE("Summary Functionality", "[ArffFiles][Summary]")
 {
     SECTION("Basic summary with class last")
     {
-        auto summary = ArffFiles::summary(Paths::datasets("iris"));
+        auto summary = Arff::summary(Paths::datasets("iris"));
 
         REQUIRE(summary.numSamples == 150);
         REQUIRE(summary.numFeatures == 4);
@@ -343,7 +351,7 @@ TEST_CASE("Summary Functionality", "[ArffFiles][Summary]")
 
     SECTION("Summary with specific class name")
     {
-        auto summary = ArffFiles::summary(Paths::datasets("glass"), "Type");
+        auto summary = Arff::summary(Paths::datasets("glass"), "Type");
 
         REQUIRE(summary.numSamples == 214);
         REQUIRE(summary.numFeatures == 9);
@@ -356,7 +364,7 @@ TEST_CASE("Summary Functionality", "[ArffFiles][Summary]")
 
     SECTION("Summary with class first")
     {
-        auto summary = ArffFiles::summary(Paths::datasets("kdd_JapaneseVowels"), false);
+        auto summary = Arff::summary(Paths::datasets("kdd_JapaneseVowels"), false);
 
         REQUIRE(summary.className == "speaker");
         REQUIRE(summary.numFeatures > 0);
@@ -366,18 +374,215 @@ TEST_CASE("Summary Functionality", "[ArffFiles][Summary]")
 
     SECTION("Summary error handling")
     {
-        REQUIRE_THROWS_AS(ArffFiles::summary(""), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary(""), "File name cannot be empty");
+        REQUIRE_THROWS_AS(Arff::summary(""), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary(""), "File name cannot be empty");
 
-        REQUIRE_THROWS_AS(ArffFiles::summary("nonexistent.arff"), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary("nonexistent.arff"), Catch::Matchers::ContainsSubstring("Unable to open file"));
+        REQUIRE_THROWS_AS(Arff::summary("nonexistent.arff"), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary("nonexistent.arff"), Catch::Matchers::ContainsSubstring("Unable to open file"));
 
         std::cout << "Now it's time to test class name errors" << std::endl;
-        REQUIRE_THROWS_AS(ArffFiles::summary(Paths::datasets("iris"), ""), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary(Paths::datasets("iris"), ""), "Class name cannot be empty");
+        REQUIRE_THROWS_AS(Arff::summary(Paths::datasets("iris"), ""), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary(Paths::datasets("iris"), ""), "Class name cannot be empty");
 
-        REQUIRE_THROWS_AS(ArffFiles::summary(Paths::datasets("iris"), "nonexistent"), std::invalid_argument);
-        REQUIRE_THROWS_WITH(ArffFiles::summary(Paths::datasets("iris"), "nonexistent"), "Class name 'nonexistent' not found in attributes");
+        REQUIRE_THROWS_AS(Arff::summary(Paths::datasets("iris"), "nonexistent"), std::invalid_argument);
+        REQUIRE_THROWS_WITH(Arff::summary(Paths::datasets("iris"), "nonexistent"), "Class name 'nonexistent' not found in attributes");
+    }
+}
+
+// ==================== Modular component tests (v2.0.0) ====================
+
+TEST_CASE("ArffEncoder basic encoding", "[ArffFiles][Encoder]")
+{
+    ArffEncoder encoder;
+    auto codes = encoder.encode({ "cat", "dog", "cat", "bird", "dog" });
+    REQUIRE(codes == std::vector<int>{ 0, 1, 0, 2, 1 });
+    REQUIRE(encoder.size() == 3);
+    REQUIRE(encoder.getLabels() == std::vector<std::string>{ "cat", "dog", "bird" });
+
+    REQUIRE(encoder.hasLabel("dog"));
+    REQUIRE_FALSE(encoder.hasLabel("fish"));
+    REQUIRE(encoder.getCodeFor("bird") == 2);
+    REQUIRE(encoder.getCodeFor("fish") == -1);
+    REQUIRE(encoder.getLabelAt(0) == "cat");
+    REQUIRE_THROWS_AS(encoder.getLabelAt(99), std::out_of_range);
+
+    encoder.clear();
+    REQUIRE(encoder.empty());
+    REQUIRE(encoder.size() == 0);
+}
+
+TEST_CASE("DataLayout selection", "[ArffFiles][DataLayout]")
+{
+    SECTION("Default layout is FeatureMajor and feeds getX()")
+    {
+        Arff arff;
+        arff.load(Paths::datasets("iris"));
+        REQUIRE(arff.getLayout() == DataLayout::FeatureMajor);
+        REQUIRE(arff.getX().size() == 4);          // feature-major: 4 features
+        REQUIRE(arff.getX()[0].size() == 150);     // 150 samples per feature
+    }
+
+    SECTION("SampleMajor exposes data through getData()")
+    {
+        Arff arff;
+        arff.load(Paths::datasets("iris"), true, DataLayout::SampleMajor);
+        REQUIRE(arff.getLayout() == DataLayout::SampleMajor);
+
+        auto data = arff.getData();                // sample-major view
+        REQUIRE(data.size() == 150);               // 150 samples
+        REQUIRE(data[0].size() == 4);              // 4 features per sample
+
+        // Same values regardless of in-memory layout.
+        REQUIRE(data[0][0] == Catch::Approx(5.1));
+        REQUIRE(data[1][0] == Catch::Approx(4.9));
+        REQUIRE(data[0][1] == Catch::Approx(3.5));
+    }
+
+    SECTION("getData() matches getX() transposed in FeatureMajor")
+    {
+        Arff arff;
+        arff.load(Paths::datasets("iris"));
+        auto X = arff.getX();
+        auto data = arff.getData();
+        for (int s = 0; s < 4; ++s)
+            for (int f = 0; f < 4; ++f)
+                REQUIRE(data[s][f] == Catch::Approx(X[f][s]));
+    }
+}
+
+TEST_CASE("Fluent loading API", "[ArffFiles][Fluent]")
+{
+    SECTION("withClassNamed")
+    {
+        Arff arff;
+        arff.withClassNamed(Paths::datasets("glass"), "Type");
+        REQUIRE(arff.getClassName() == "Type");
+        REQUIRE(arff.getLabels().size() == 6);
+    }
+
+    SECTION("withClassFirst")
+    {
+        Arff arff;
+        arff.withClassFirst(Paths::datasets("kdd_JapaneseVowels"));
+        REQUIRE(arff.getClassName() == "speaker");
+    }
+}
+
+// Error paths specific to the named-class load() overload.
+TEST_CASE("load(file, className) error paths", "[ArffFiles][Error]")
+{
+    Arff arff;
+
+    SECTION("Empty filename")
+    {
+        REQUIRE_THROWS_WITH(arff.load(std::string(""), std::string("class")),
+                            "File name cannot be empty");
+    }
+
+    SECTION("Empty class name")
+    {
+        REQUIRE_THROWS_WITH(arff.load(Paths::datasets("iris"), std::string("")),
+                            "Class name cannot be empty");
+    }
+
+    SECTION("Class name not found")
+    {
+        REQUIRE_THROWS_WITH(arff.load(Paths::datasets("iris"), std::string("nope")),
+                            "Class name 'nope' not found in attributes");
+    }
+}
+
+TEST_CASE("summary(file, className) empty filename", "[ArffFiles][Error]")
+{
+    REQUIRE_THROWS_WITH(Arff::summary(std::string(""), std::string("class")),
+                        "File name cannot be empty");
+}
+
+TEST_CASE("Path with control character is rejected", "[ArffFiles][Security]")
+{
+    Arff arff;
+    std::string bad = std::string("data") + '\x01' + ".arff";
+    REQUIRE_THROWS_WITH(arff.load(bad), "Invalid character detected in file path");
+}
+
+TEST_CASE("File with only a class attribute has no features", "[ArffFiles][Error]")
+{
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(Paths::error_datasets("only_class")),
+                        "No feature attributes found");
+}
+
+TEST_CASE("Empty class label is rejected", "[ArffFiles][Error]")
+{
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(Paths::error_datasets("empty_class_label")),
+                        Catch::Matchers::ContainsSubstring("Empty class label"));
+}
+
+TEST_CASE("Empty attribute name is rejected", "[ArffFiles][Error]")
+{
+    SECTION("load")
+    {
+        Arff arff;
+        REQUIRE_THROWS_WITH(arff.load(Paths::error_datasets("empty_attribute_first")),
+                            Catch::Matchers::ContainsSubstring("Empty attribute name"));
+    }
+    SECTION("summary")
+    {
+        REQUIRE_THROWS_WITH(Arff::summary(Paths::error_datasets("empty_attribute_first")),
+                            Catch::Matchers::ContainsSubstring("Empty attribute name"));
+    }
+}
+
+TEST_CASE("Sparse-format lines are skipped", "[ArffFiles][Sparse]")
+{
+    SECTION("load")
+    {
+        Arff arff;
+        arff.load(Paths::error_datasets("sparse_line"));
+        REQUIRE(arff.getSize() == 2);          // the '{ ... }' line is ignored
+        REQUIRE(arff.getClassName() == "class");
+    }
+    SECTION("summary")
+    {
+        auto summary = Arff::summary(Paths::error_datasets("sparse_line"));
+        REQUIRE(summary.numSamples == 2);
+    }
+}
+
+TEST_CASE("Feature count limit is enforced", "[ArffFiles][Error][Limits]")
+{
+    // Generate a file that exceeds DEFAULT_MAX_FEATURES (10000) and check the
+    // resource-limit guard fires. Written to a temp path (no traversal).
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_too_many_features.arff";
+    {
+        std::ofstream out(tmp);
+        out << "@relation big\n";
+        for (int i = 0; i <= 10000; ++i) {           // 10001 attributes
+            out << "@attribute a" << i << " real\n";
+        }
+        out << "@data\n0\n";
+    }
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+                        Catch::Matchers::ContainsSubstring("Number of features") &&
+                        Catch::Matchers::ContainsSubstring("exceeds maximum allowed"));
+    fs::remove(tmp);
+}
+
+// Summary path versions of the header-structure errors.
+TEST_CASE("summary() header-structure errors", "[ArffFiles][Summary][Error]")
+{
+    SECTION("No attributes")
+    {
+        REQUIRE_THROWS_WITH(Arff::summary(Paths::error_datasets("empty_attributes")),
+                            "No attributes found in file");
+    }
+    SECTION("Empty attribute type")
+    {
+        REQUIRE_THROWS_WITH(Arff::summary(Paths::error_datasets("empty_attribute_type")),
+                            Catch::Matchers::ContainsSubstring("Empty attribute type"));
     }
 }
 

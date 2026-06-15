@@ -9,7 +9,7 @@ A modern C++17 header-only library to read **ARFF (Attribute-Relation File Forma
 
 ## Features
 
-- 🔧 **Header-only**: Simply include `ArffFiles.hpp` - no compilation required
+- 🔧 **Header-only**: Simply include `ArffFiles/ArffFiles.hpp` - no compilation required
 - 🚀 **Modern C++17**: Clean, efficient implementation using modern C++ standards
 - 🔄 **Automatic Type Detection**: Distinguishes between numeric and categorical attributes
 - 📊 **Flexible Class Positioning**: Support for class attributes at any position
@@ -29,28 +29,33 @@ A modern C++17 header-only library to read **ARFF (Attribute-Relation File Forma
 ```bash
 # Add the package to your conanfile.txt
 [requires]
-arff-files/1.2.1
+arff-files/2.0.0
 
 # Or install directly
-conan install arff-files/1.2.1@
+conan install arff-files/2.0.0@
 ```
 
 ### Manual Installation
 
-Simply download `ArffFiles.hpp` and include it in your project:
+Copy the `include/ArffFiles/` directory into your project and add `include/` to
+your include path, then:
 
 ```cpp
-#include "ArffFiles.hpp"
+#include "ArffFiles/ArffFiles.hpp"
 ```
+
+> **Upgrading from 1.x:** v2.0.0 is a breaking change. The include path is now
+> `ArffFiles/ArffFiles.hpp` (was `ArffFiles.hpp`) and all types live in the
+> `ArffFiles` namespace, so the reader is `ArffFiles::ArffFiles`.
 
 ## Quick Start
 
 ```cpp
-#include "ArffFiles.hpp"
+#include "ArffFiles/ArffFiles.hpp"
 #include <iostream>
 
 int main() {
-    ArffFiles arff;
+    ArffFiles::ArffFiles arff;
     
     // Load ARFF file (class attribute at the end by default)
     arff.load("dataset.arff");
@@ -80,6 +85,28 @@ arff.load("dataset.arff", false);
 
 // Load with specific named class attribute
 arff.load("dataset.arff", "class_name");
+
+// Fluent helpers (equivalent to the calls above)
+arff.withClassLast("dataset.arff");
+arff.withClassFirst("dataset.arff");
+arff.withClassNamed("dataset.arff", "class_name");
+```
+
+### Memory Layout
+
+The feature matrix can be stored feature-major (the default, returned by
+`getX()`) or sample-major (a flat buffer, read via `getData()`):
+
+```cpp
+using ArffFiles::DataLayout;
+
+// Default: feature-major, X[feature][sample]
+arff.load("dataset.arff");
+auto& X = arff.getX();                 // X[feature][sample]
+
+// Sample-major, ML-framework friendly
+arff.load("dataset.arff", true, DataLayout::SampleMajor);
+auto rows = arff.getData();            // rows[sample][feature]
 ```
 
 ### Accessing Data
@@ -126,12 +153,12 @@ auto states = arff.getStates();  // std::map<std::string, std::vector<std::strin
 ## Example: Complete Workflow
 
 ```cpp
-#include "ArffFiles.hpp"
+#include "ArffFiles/ArffFiles.hpp"
 #include <iostream>
 
 int main() {
     try {
-        ArffFiles arff;
+        ArffFiles::ArffFiles arff;
         arff.load("iris.arff");
         
         // Display dataset information

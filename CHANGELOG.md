@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] 2026-06-14 Major Release
+
+### Added
+
+- Modular header layout under `include/ArffFiles/`: `ArffEncoder.hpp`,
+  `ArffData.hpp`, `ArffFilesImpl.hpp`, and the `ArffFiles.hpp` umbrella header.
+- `ArffEncoder` class: standalone, reusable categorical label encoder.
+- `ArffData` class with the `DataLayout` enum, allowing the in-memory feature
+  matrix to be stored feature-major (`X[feature][sample]`, the default) or
+  sample-major (`X[sample][feature]`).
+- `getData()` accessor returning the feature matrix as a sample-major copy
+  regardless of the configured layout.
+- Fluent loading helpers: `withClassLast()`, `withClassFirst()`,
+  `withClassNamed()`; `load()` overloads now return `*this`.
+- `const char*` overloads for `load()`/`summary()` so string literals no longer
+  bind to the `bool classLast` overload.
+
+### Changed (breaking)
+
+- All public types now live in the `ArffFiles` namespace; the reader is
+  `ArffFiles::ArffFiles`.
+- Include path changed from `#include "ArffFiles.hpp"` to
+  `#include "ArffFiles/ArffFiles.hpp"`.
+- Feature storage and label factorization are delegated to `ArffData` and
+  `ArffEncoder`; parsing behaviour and outputs are unchanged from 1.2.1.
+
+### Internal
+
+- Conan packaging updated to export the modular `include/` tree; version is read
+  from `CMakeLists.txt` again (no longer hard-coded).
+- `config.h.in` restored to a CMake template so the version is generated from
+  `PROJECT_VERSION` in a single place.
+
 ## [1.2.1] 2025-07-15 Bug Fixes and Improvements
 
 ### Added

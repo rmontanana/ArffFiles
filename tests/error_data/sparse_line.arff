@@ -1,0 +1,7 @@
+@relation t
+@attribute f1 real
+@attribute class {A,B}
+{ 0 1.0, 1 A }
+@data
+1.0,A
+2.0,B

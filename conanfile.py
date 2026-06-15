@@ -6,7 +6,7 @@ from conan.tools.cmake import CMakeToolchain, CMakeDeps
 
 class ArffFilesConan(ConanFile):
     name = "arff-files"
-    version = "X.X.X"
+    version = "2.0.0"
     description = "Header-only library to read ARFF (Attribute-Relation \
         File Format) files and return STL vectors with the data read."
     url = "https://github.com/rmontanana/ArffFiles"
@@ -15,7 +15,7 @@ class ArffFilesConan(ConanFile):
     topics = ("arff", "data-processing", "file-parsing", "header-only", "cpp17")
     no_copy_source = True
     exports_sources = (
-        "ArffFiles.hpp",
+        "include/*",
         "LICENSE",
         "README.md",
         "CMakeLists.txt",
@@ -35,6 +35,7 @@ class ArffFilesConan(ConanFile):
                 match = re.search(r"VERSION\s+(\d+\.\d+\.\d+)", line)
                 if match:
                     self.version = match.group(1)
+                    break
 
     def build_requirements(self):
         self.tool_requires("cmake/[>=3.15]")
@@ -75,20 +76,20 @@ class ArffFilesConan(ConanFile):
         # No need to build anything, just configure to generate the config file
 
     def package(self):
-        # Copy header file
+        # Copy the modular headers, preserving the ArffFiles/ subdirectory layout
         copy(
             self,
-            "ArffFiles.hpp",
-            src=self.source_folder,
-            dst=self.package_folder,
-            keep_path=False,
+            "ArffFiles/*.hpp",
+            src=f"{self.source_folder}/include",
+            dst=f"{self.package_folder}/include",
+            keep_path=True,
         )
-        # Copy the generated config file from CMake build folder
+        # Copy the generated config file alongside the headers (include root)
         copy(
             self,
             "arffFiles_config.h",
             src=f"{self.build_folder}/configured_files/include",
-            dst=self.package_folder,
+            dst=f"{self.package_folder}/include",
             keep_path=False,
         )
         # Copy license and readme for package documentation
@@ -111,5 +112,5 @@ class ArffFilesConan(ConanFile):
         # Header-only library configuration
         self.cpp_info.bindirs = []
         self.cpp_info.libdirs = []
-        # Set include directory (header will be in package root)
-        self.cpp_info.includedirs = ["."]
+        # Headers live under <package>/include (with the ArffFiles/ subfolder)
+        self.cpp_info.includedirs = ["include"]
