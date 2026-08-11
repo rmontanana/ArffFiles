@@ -76,13 +76,26 @@ coverage: ## Run tests with code coverage report
 	@echo ">>> Running tests for coverage...";
 	@cd $(f_debug)/tests && ./$(test_targets)
 	@echo ">>> Generating coverage data...";
-	@cd $(f_debug) && lcov --capture --directory . --output-file coverage.info >/dev/null 2>&1
-	@cd $(f_debug) && lcov --remove coverage.info '*/tests/*' '$(HOME)/.conan2/*' '/usr/*' --output-file coverage_filtered.info --ignore-errors unused >/dev/null 2>&1
+	@which lcov >/dev/null || (echo ">>> Please install lcov"; exit 1)
+	@# lcov 2.x turns into errors what used to be warnings, and AppleClang's gcov
+	@# emulation trips several of them on the Catch2 headers (inconsistent,
+	@# unsupported) and on the test file itself (format). They are all about
+	@# files the --remove step discards anyway, so ignoring them is safe.
+	@# stdout is silenced but stderr is not: a real failure has to be visible.
+	@cd $(f_debug) && lcov --capture --directory . --demangle-cpp \
+		--ignore-errors inconsistent,inconsistent \
+		--ignore-errors mismatch,mismatch \
+		--ignore-errors gcov,gcov \
+		--ignore-errors unsupported,unsupported \
+		--ignore-errors format,format \
+		--output-file coverage.info >/dev/null
+	@cd $(f_debug) && lcov --remove coverage.info '*/tests/*' '$(HOME)/.conan2/*' '/usr/*' --output-file coverage_filtered.info --ignore-errors unused,unused >/dev/null
 	@echo ""
 	@echo ">>> Library Files Coverage:"
 	@# Compute rates straight from the .info (LH=lines hit, LF=lines found).
 	@# lcov 2.0's --list miscomputes these columns, so we don't rely on it.
-	@cd $(f_debug) && awk -F: ' \
+	@# LC_ALL=C so printf's %f uses a dot, not the locale's decimal comma.
+	@cd $(f_debug) && LC_ALL=C awk -F: ' \
 		/^SF:/   { sf=$$2; sub(/.*\//,"",sf); if(!(sf in seen)){seen[sf]=1; order[++n]=sf} } \
 		/^LF:/   { lf[sf]+=$$2 } \
 		/^LH:/   { lh[sf]+=$$2 } \
