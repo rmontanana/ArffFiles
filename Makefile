@@ -82,7 +82,11 @@ coverage: ## Run tests with code coverage report
 	@# unsupported) and on the test file itself (format). They are all about
 	@# files the --remove step discards anyway, so ignoring them is safe.
 	@# stdout is silenced but stderr is not: a real failure has to be visible.
-	@cd $(f_debug) && lcov --capture --directory . --demangle-cpp \
+	@# --filter brace drops lines holding nothing but a closing brace. Clang
+	@# attributes the exception landing pad of a function to its final '}', and
+	@# no test can execute that block, so without the filter those lines would
+	@# sit permanently uncovered.
+	@cd $(f_debug) && lcov --capture --directory . --demangle-cpp --filter brace \
 		--ignore-errors inconsistent,inconsistent \
 		--ignore-errors mismatch,mismatch \
 		--ignore-errors gcov,gcov \

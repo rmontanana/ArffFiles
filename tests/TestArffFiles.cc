@@ -586,3 +586,55 @@ TEST_CASE("summary() header-structure errors", "[ArffFiles][Summary][Error]")
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Resource-limit guards. These need files that are awkward to keep in the repo,
+// so each test builds its own under the system temp directory and removes it.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("File size limit is enforced", "[ArffFiles][Error][Limits]")
+{
+    // A sparse file: resize_file allocates no blocks, so this costs nothing on
+    // disk while still reporting a size above DEFAULT_MAX_FILE_SIZE (100 MB).
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_too_big.arff";
+    { std::ofstream out(tmp); }
+    fs::resize_file(tmp, 101ull * 1024 * 1024);
+
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+                        Catch::Matchers::ContainsSubstring("File size") &&
+                        Catch::Matchers::ContainsSubstring("exceeds maximum allowed size"));
+    fs::remove(tmp);
+}
+
+TEST_CASE("Sample count limit is enforced", "[ArffFiles][Error][Limits]")
+{
+    // One attribute and DEFAULT_MAX_SAMPLES + 1 data lines (~2 MB on disk).
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_too_many_samples.arff";
+    {
+        std::ofstream out(tmp);
+        out << "@relation big\n@attribute class {A}\n@data\n";
+        for (size_t i = 0; i <= 1000000; ++i) {
+            out << "A\n";
+        }
+    }
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+                        Catch::Matchers::ContainsSubstring("Number of samples") &&
+                        Catch::Matchers::ContainsSubstring("exceeds maximum allowed"));
+    fs::remove(tmp);
+}
+
+TEST_CASE("Unstattable path falls through to the open error", "[ArffFiles][Error][Limits]")
+{
+    // A single path component longer than NAME_MAX makes std::filesystem::exists
+    // and file_size throw filesystem_error (ENAMETOOLONG). The size check has to
+    // swallow that and let the normal "cannot open" path report the problem.
+    // The whole path stays under the 4096-character limit checked earlier.
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / (std::string(500, 'a') + ".arff");
+    Arff arff;
+    REQUIRE_THROWS_AS(arff.load(tmp.string()), std::invalid_argument);
+}

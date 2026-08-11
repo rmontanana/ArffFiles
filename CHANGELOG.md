@@ -31,8 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature storage and label factorization are delegated to `ArffData` and
   `ArffEncoder`; parsing behaviour and outputs are unchanged from 1.2.1.
 
+### Removed
+
+- Unreachable validation code: the duplicated "No attributes found in file" and
+  "Class attribute name cannot be empty" checks in `load()` (both already
+  enforced by `loadCommon()`), the negative-label-index and
+  "Too many feature values" guards in `generateDataset()` (both ruled out by
+  checks made earlier in the same call), the class-name skip in
+  `preprocessDataset()`, and the post-`canonical()` path-traversal check (any
+  `..` is rejected before it, and `canonical()` cannot produce one).
+
 ### Internal
 
+- 100% line coverage on the three library headers, up from 96.2%: new tests for
+  the file-size and sample-count resource limits and for a path that
+  `std::filesystem` cannot stat.
 - Conan packaging updated to export the modular `include/` tree; the version is
   no longer hard-coded in `conanfile.py` — `set_version()` reads it from the
   `project()` call in `CMakeLists.txt`, the single source of truth.

@@ -76,11 +76,9 @@ public:
             throw std::invalid_argument("File name cannot be empty");
         }
 
+        // loadCommon() already rejects a header with no attributes and an
+        // attribute with an empty name, so neither needs re-checking here.
         loadCommon(fileName);
-
-        if (attributes_.empty()) {
-            throw std::invalid_argument("No attributes found in file");
-        }
 
         int labelIndex;
         if (classLast) {
@@ -93,10 +91,6 @@ public:
             classType_ = std::get<1>(attributes_.front());
             attributes_.erase(attributes_.begin());
             labelIndex = 0;
-        }
-
-        if (className_.empty()) {
-            throw std::invalid_argument("Class attribute name cannot be empty");
         }
 
         preprocessDataset(labelIndex);
@@ -115,10 +109,6 @@ public:
         }
 
         loadCommon(fileName);
-
-        if (attributes_.empty()) {
-            throw std::invalid_argument("No attributes found in file");
-        }
 
         int labelIndex = -1;
         for (size_t i = 0; i < attributes_.size(); ++i) {
@@ -245,11 +235,11 @@ public:
 private:
     void preprocessDataset(int /*labelIndex*/) {
         numeric_features_.clear();
+        // The class attribute has already been removed from attributes_ by the
+        // caller, and duplicate names are rejected while parsing the header, so
+        // no entry here can be the class.
         for (const auto& attribute : attributes_) {
             const auto& feature = attribute.first;
-            if (feature == className_) {
-                continue;
-            }
             std::string values = attribute.second;
             std::transform(values.begin(), values.end(), values.begin(), ::toupper);
             bool isNumeric = values == "REAL" || values == "INTEGER" || values == "NUMERIC";
@@ -289,9 +279,6 @@ private:
         if (numFeatures == 0) {
             throw std::invalid_argument("No feature attributes found");
         }
-        if (labelIndex < 0) {
-            throw std::invalid_argument("Invalid label index: cannot be negative");
-        }
 
         data_.initialize(numFeatures, numSamples, layout);
 
@@ -329,9 +316,8 @@ private:
                     }
                     yy.push_back(token);
                 } else {
-                    if (featureIdx >= static_cast<int>(numFeatures)) {
-                        throw std::invalid_argument("Too many feature values at sample " + std::to_string(sampleIdx));
-                    }
+                    // tokens.size() == numFeatures + 1 was checked above and
+                    // exactly one token is the label, so featureIdx stays in range.
                     if (isNumericFeature[featureIdx]) {
                         try {
                             data_.set(featureIdx, sampleIdx, std::stof(token));
@@ -468,17 +454,8 @@ private:
                                         std::to_string(MAX_PATH_LENGTH) + " characters)");
         }
 
-        try {
-            if (std::filesystem::exists(fileName)) {
-                std::filesystem::path normalizedPath = std::filesystem::canonical(fileName);
-                if (normalizedPath.string().find("..") != std::string::npos) {
-                    throw std::invalid_argument("Path traversal detected after normalization: " +
-                                                normalizedPath.string());
-                }
-            }
-        } catch (const std::filesystem::filesystem_error&) {
-            // Filesystem unavailable: basic validation above is still in force.
-        }
+        // No post-normalization traversal check: any ".." is already rejected
+        // above, and canonical() never yields a path containing one.
     }
 
     static void validateResourceLimits(const std::string& fileName, size_t sampleCount = 0,
