@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `withClassNamed()`; `load()` overloads now return `*this`.
 - `const char*` overloads for `load()`/`summary()` so string literals no longer
   bind to the `bool classLast` overload.
+- `getMissingValueLines()` and `ArffSummary::numMissingValueLines`: how many data
+  rows were dropped for holding an unquoted `?`. The data section held
+  `getSize() + getMissingValueLines()` rows.
+- Case-insensitive ARFF keywords: `@Attribute` is now recognised alongside
+  `@attribute` and `@ATTRIBUTE`, and the keyword must start the line instead of
+  merely appearing somewhere in it.
 
 ### Changed (breaking)
 
@@ -30,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#include "ArffFiles/ArffFiles.hpp"`.
 - Feature storage and label factorization are delegated to `ArffData` and
   `ArffEncoder`; parsing behaviour and outputs are unchanged from 1.2.1.
+- `getX()` and `moveX()` throw `std::logic_error` when the data was loaded with
+  `DataLayout::SampleMajor`, where the feature-major matrix is never populated.
+  They previously returned an empty vector with no indication of the problem.
+- `summary()` now rejects duplicate attribute names, as `load()` always did, so
+  both entry points accept the same files.
+- `ArffSummary::classLabels` is in first-appearance order (matching the codes in
+  `getY()` and the labels in `getLabels()`) instead of alphabetical, and applies
+  the same `"Class <n>"` renaming to all-digit labels that `load()` does.
+- `split()` is now a static member, as its documentation already claimed.
+- `getLabels()` returns an empty vector when nothing has been loaded instead of
+  throwing `std::out_of_range` from `std::map::at`.
+
+### Fixed
+
+- `moveX()` and `moveY()` are independent again: `moveX()` used to move the
+  labels out along with the features and discard them, so a following `moveY()`
+  returned an empty vector. This was a regression against 1.2.x.
+- `ArffEncoder::getLabels()` is no longer marked `noexcept`, since it copies a
+  vector of strings and can therefore throw.
 
 ### Removed
 
@@ -42,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks made earlier in the same call), the class-name skip in
   `preprocessDataset()`, and the post-`canonical()` path-traversal check (any
   `..` is rejected before it, and `canonical()` cannot produce one).
+- The unused `labelIndex` parameter of `preprocessDataset()`.
 
 ### Internal
 

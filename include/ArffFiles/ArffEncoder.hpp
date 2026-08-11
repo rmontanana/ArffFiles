@@ -71,8 +71,8 @@ public:
         return labelMap_.find(label) != labelMap_.end();
     }
 
-    /** @brief All encoded labels, in code order. */
-    std::vector<std::string> getLabels() const noexcept { return labelVector_; }
+    /** @brief All encoded labels, in code order. Copies, so it can throw. */
+    std::vector<std::string> getLabels() const { return labelVector_; }
 
     /**
      * @brief Label assigned to a given code.

@@ -109,6 +109,10 @@ arff.load("dataset.arff", true, DataLayout::SampleMajor);
 auto rows = arff.getData();            // rows[sample][feature]
 ```
 
+Under `SampleMajor` the feature-major matrix is never built, so `getX()` and
+`moveX()` throw `std::logic_error` rather than hand back an empty vector. Use
+`getData()` (any layout) or `getY()`, which is layout-independent.
+
 ### Accessing Data
 
 ```cpp
@@ -122,6 +126,10 @@ std::vector<int>& y = arff.getY();
 std::string className = arff.getClassName();
 std::vector<std::string> labels = arff.getLabels();
 unsigned long size = arff.getSize();
+
+// Rows dropped because they held a missing value ('?'); the data section
+// had getSize() + getMissingValueLines() rows in total
+size_t skipped = arff.getMissingValueLines();
 
 // Get attribute information
 auto attributes = arff.getAttributes();  // std::vector<std::pair<std::string, std::string>>
@@ -194,16 +202,21 @@ int main() {
 - ✅ Numeric attributes (`@attribute feature REAL/INTEGER/NUMERIC`)
 - ✅ Categorical attributes (`@attribute feature {value1,value2,...}`)
 - ✅ Comments (lines starting with `%`)
-- ✅ Missing values (automatic skipping of lines with `?`)
+- ✅ Missing values (lines with `?` are skipped and counted, see
+  `getMissingValueLines()`)
 - ✅ Flexible class attribute positioning
-- ✅ Case-insensitive attribute declarations
+- ✅ Case-insensitive keywords (`@attribute`, `@ATTRIBUTE`, `@Attribute`)
 
 ## Error Handling
 
-The library throws `std::invalid_argument` exceptions for:
+The library throws `std::invalid_argument` for problems with the file:
 - Unable to open file
 - No attributes found in file
+- Duplicate attribute name
 - Specified class name not found
+
+and `std::logic_error` for misuse of the API:
+- `getX()` / `moveX()` called on data loaded with `DataLayout::SampleMajor`
 
 ## Development
 

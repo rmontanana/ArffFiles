@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <set>
 #include <sstream>
 #include <fstream>
 #include <cctype>
@@ -26,6 +25,8 @@ namespace ArffFiles {
         size_t numSamples = 0;
         size_t numFeatures = 0;
         size_t numClasses = 0;
+        /** @brief Data lines dropped because they hold a missing value ('?'). */
+        size_t numMissingValueLines = 0;
         std::string className;
         std::string classType;
         std::vector<std::string> classLabels;
@@ -94,7 +95,7 @@ namespace ArffFiles {
                 labelIndex = 0;
             }
 
-            preprocessDataset(labelIndex);
+            preprocessDataset();
             generateDataset(labelIndex, layout);
             return *this;
         }
@@ -126,7 +127,7 @@ namespace ArffFiles {
                 throw std::invalid_argument("Class name '" + name + "' not found in attributes");
             }
 
-            preprocessDataset(labelIndex);
+            preprocessDataset();
             generateDataset(labelIndex, layout);
             return *this;
         }
@@ -211,19 +212,36 @@ namespace ArffFiles {
 
         const std::vector<std::string>& getLines() const { return lines_; }
         size_t getSize() const { return lines_.size(); }
+
+        /**
+         * @brief Data lines dropped by the last load() because they contained an
+         *        unquoted '?' (an ARFF missing value).
+         *
+         * getSize() reports the samples that were kept, so the data section of
+         * the file held getSize() + getMissingValueLines() rows.
+         */
+        size_t getMissingValueLines() const noexcept { return missing_value_lines_; }
+
         size_t getNumFeatures() const { return attributes_.size(); }
         std::string getClassName() const { return className_; }
         std::string getClassType() const { return classType_; }
         const std::map<std::string, std::vector<std::string>>& getStates() const { return states_; }
-        std::vector<std::string> getLabels() const { return states_.at(className_); }
+        /** @brief Class labels in code order, or empty if nothing is loaded. */
+        std::vector<std::string> getLabels() const
+        {
+            auto it = states_.find(className_);
+            return it != states_.end() ? it->second : std::vector<std::string>{};
+        }
         const std::map<std::string, bool>& getNumericAttributes() const { return numeric_features_; }
         const std::vector<std::pair<std::string, std::string>>& getAttributes() const { return attributes_; }
         DataLayout getLayout() const { return data_.getLayout(); }
         std::string version() const { return ARFFLIB_VERSION; }
 
-        // Move-enabled getters. WARNING: these move data out, leaving the object empty.
-        std::vector<std::vector<float>> moveX() noexcept { return data_.moveData().first; }
-        std::vector<int> moveY() noexcept { return data_.moveData().second; }
+        // Move-enabled getters. WARNING: these move data out, leaving the object
+        // empty. moveX() and moveY() are independent: calling one does not
+        // discard what the other would return.
+        std::vector<std::vector<float>> moveX() { return data_.moveFeatures(); }
+        std::vector<int> moveY() noexcept { return data_.moveLabels(); }
         std::vector<std::string> moveLines() noexcept { return std::move(lines_); }
         std::map<std::string, std::vector<std::string>> moveStates() noexcept { return std::move(states_); }
         std::vector<std::pair<std::string, std::string>> moveAttributes() noexcept { return std::move(attributes_); }
@@ -241,13 +259,27 @@ namespace ArffFiles {
         }
 
         /** @brief Split @p text on @p delimiter, trimming each token. */
-        std::vector<std::string> split(const std::string& text, char delimiter)
+        static std::vector<std::string> split(const std::string& text, char delimiter)
         {
             return splitStatic(text, delimiter);
         }
 
+        /**
+         * @brief Display form of a factorized value: all-digit labels become
+         *        "Class <value>" so they stay readable.
+         *
+         * Used both by load() and by summary(), so the two agree on the labels
+         * they report.
+         */
+        static std::string stateLabel(const std::string& label)
+        {
+            const bool allDigits = !label.empty() &&
+                std::all_of(label.begin(), label.end(), [](unsigned char c) { return std::isdigit(c); });
+            return allDigits ? "Class " + label : label;
+        }
+
     private:
-        void preprocessDataset(int /*labelIndex*/)
+        void preprocessDataset()
         {
             numeric_features_.clear();
             // The class attribute has already been removed from attributes_ by the
@@ -277,8 +309,7 @@ namespace ArffFiles {
                 bool isNew = !encoder.hasLabel(label);
                 int code = encoder.encodeLabel(label);
                 if (isNew) {
-                    bool allDigits = std::all_of(label.begin(), label.end(), ::isdigit);
-                    states_[feature].push_back(allDigits ? "Class " + label : label);
+                    states_[feature].push_back(stateLabel(label));
                 }
                 yy.push_back(code);
             }
@@ -381,6 +412,7 @@ namespace ArffFiles {
             numeric_features_.clear();
             className_.clear();
             classType_.clear();
+            missing_value_lines_ = 0;
 
             validateFilePath(fileName);
             validateResourceLimits(fileName);
@@ -401,7 +433,7 @@ namespace ArffFiles {
                     continue;
                 }
 
-                if (line.find("@attribute") != std::string::npos || line.find("@ATTRIBUTE") != std::string::npos) {
+                if (startsWithKeyword(line, "@attribute")) {
                     std::stringstream ss(line);
                     ss >> keyword >> attribute;
 
@@ -431,6 +463,7 @@ namespace ArffFiles {
                     continue;
                 }
                 if (containsMissingValue(line)) {
+                    ++missing_value_lines_;
                     continue;
                 }
                 lines_.push_back(line);
@@ -507,6 +540,25 @@ namespace ArffFiles {
             }
         }
 
+        /**
+         * @brief Whether @p line opens with @p keyword, ignoring case and any
+         *        leading whitespace. ARFF keywords are case-insensitive.
+         */
+        static bool startsWithKeyword(const std::string& line, const std::string& keyword)
+        {
+            size_t start = line.find_first_not_of(" \t");
+            if (start == std::string::npos || line.size() - start < keyword.size()) {
+                return false;
+            }
+            for (size_t i = 0; i < keyword.size(); ++i) {
+                if (std::tolower(static_cast<unsigned char>(line[start + i])) !=
+                    std::tolower(static_cast<unsigned char>(keyword[i]))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /** @brief Detect an unquoted '?' (an ARFF missing value) in @p line. */
         static bool containsMissingValue(const std::string& line)
         {
@@ -528,10 +580,18 @@ namespace ArffFiles {
 
         // ==================== Summary helpers ====================
 
+        /**
+         * @brief Parse the header and scan the data section of @p fileName.
+         *
+         * @param uniqueClasses Receives the class values in order of first
+         *        appearance -- the same order load() assigns codes in -- so the
+         *        summary and the loaded data agree.
+         */
         static int parseArffFile(const std::string& fileName,
             std::vector<std::pair<std::string, std::string>>& attributes,
-            std::set<std::string>& uniqueClasses,
+            std::vector<std::string>& uniqueClasses,
             size_t& sampleCount,
+            size_t& missingValueLines,
             int classIndex = -1,
             const std::string& classNameToFind = "")
         {
@@ -546,6 +606,7 @@ namespace ArffFiles {
             attributes.clear();
             uniqueClasses.clear();
             sampleCount = 0;
+            missingValueLines = 0;
 
             while (getline(file, line)) {
                 if (line.empty() || line[0] == '%' || line == "\r" || line == " ") {
@@ -554,12 +615,19 @@ namespace ArffFiles {
                 if (line[0] == '{') {
                     continue;
                 }
-                if (line.find("@attribute") != std::string::npos || line.find("@ATTRIBUTE") != std::string::npos) {
+                if (startsWithKeyword(line, "@attribute")) {
                     std::stringstream ss(line);
                     std::string keyword, attribute, type_w;
                     ss >> keyword >> attribute;
                     if (attribute.empty()) {
                         throw std::invalid_argument("Empty attribute name in line: " + line);
+                    }
+                    // Same rejection loadCommon() applies, so summary() and
+                    // load() accept exactly the same set of files.
+                    for (const auto& existing : attributes) {
+                        if (existing.first == trim(attribute)) {
+                            throw std::invalid_argument("Duplicate attribute name: " + trim(attribute));
+                        }
                     }
                     std::ostringstream typeStream;
                     while (ss >> type_w) {
@@ -598,8 +666,14 @@ namespace ArffFiles {
             }
 
             do {
-                if (!line.empty() && line[0] != '@' && line[0] != '%' && line[0] != '{' &&
-                    !containsMissingValue(line)) {
+                if (line.empty() || line[0] == '@' || line[0] == '%' || line[0] == '{') {
+                    continue;
+                }
+                if (containsMissingValue(line)) {
+                    ++missingValueLines;
+                    continue;
+                }
+                {
                     auto tokens = splitStatic(line, ',');
                     if (!tokens.empty()) {
                         std::string classValue;
@@ -612,7 +686,11 @@ namespace ArffFiles {
                             classValue = trim(tokens[actualClassIndex]);
                         }
                         if (!classValue.empty()) {
-                            uniqueClasses.insert(classValue);
+                            const std::string label = stateLabel(classValue);
+                            if (std::find(uniqueClasses.begin(), uniqueClasses.end(), label) ==
+                                uniqueClasses.end()) {
+                                uniqueClasses.push_back(label);
+                            }
                             sampleCount++;
                         }
                     }
@@ -627,10 +705,12 @@ namespace ArffFiles {
         {
             ArffSummary summary;
             std::vector<std::pair<std::string, std::string>> attributes;
-            std::set<std::string> uniqueClasses;
+            std::vector<std::string> uniqueClasses;
             size_t sampleCount = 0;
+            size_t missingValueLines = 0;
 
-            parseArffFile(fileName, attributes, uniqueClasses, sampleCount, classLast ? -1 : 0);
+            parseArffFile(fileName, attributes, uniqueClasses, sampleCount, missingValueLines,
+                classLast ? -1 : 0);
 
             if (classLast) {
                 summary.className = attributes.back().first;
@@ -647,8 +727,9 @@ namespace ArffFiles {
                 summary.featureInfo.emplace_back(attr.first, attr.second);
             }
             summary.numSamples = sampleCount;
+            summary.numMissingValueLines = missingValueLines;
             summary.numClasses = uniqueClasses.size();
-            summary.classLabels.assign(uniqueClasses.begin(), uniqueClasses.end());
+            summary.classLabels = std::move(uniqueClasses);
             return summary;
         }
 
@@ -656,10 +737,12 @@ namespace ArffFiles {
         {
             ArffSummary summary;
             std::vector<std::pair<std::string, std::string>> attributes;
-            std::set<std::string> uniqueClasses;
+            std::vector<std::string> uniqueClasses;
             size_t sampleCount = 0;
+            size_t missingValueLines = 0;
 
-            int classIndex = parseArffFile(fileName, attributes, uniqueClasses, sampleCount, -1, className);
+            int classIndex = parseArffFile(fileName, attributes, uniqueClasses, sampleCount,
+                missingValueLines, -1, className);
 
             summary.className = attributes[classIndex].first;
             summary.classType = attributes[classIndex].second;
@@ -670,8 +753,9 @@ namespace ArffFiles {
                 summary.featureInfo.emplace_back(attr.first, attr.second);
             }
             summary.numSamples = sampleCount;
+            summary.numMissingValueLines = missingValueLines;
             summary.numClasses = uniqueClasses.size();
-            summary.classLabels.assign(uniqueClasses.begin(), uniqueClasses.end());
+            summary.classLabels = std::move(uniqueClasses);
             return summary;
         }
 
@@ -694,6 +778,7 @@ namespace ArffFiles {
         std::string className_;
         std::string classType_;
         std::map<std::string, std::vector<std::string>> states_;
+        size_t missing_value_lines_ = 0;
     };
 
 } // namespace ArffFiles

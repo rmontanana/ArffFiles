@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <cassert>
+#include <stdexcept>
 #include <utility>
 
 namespace ArffFiles {
@@ -85,10 +86,19 @@ public:
 
     /**
      * @brief Feature-major view of the data.
-     * @note Only populated when the layout is FeatureMajor.
+     * @throws std::logic_error if the layout is SampleMajor, where this matrix
+     *         is never populated. Use getSample() or ArffFiles::getData().
      */
-    std::vector<std::vector<float>>& getFeatures() { return data_; }
-    const std::vector<std::vector<float>>& getFeatures() const { return data_; }
+    std::vector<std::vector<float>>& getFeatures()
+    {
+        requireFeatureMajor();
+        return data_;
+    }
+    const std::vector<std::vector<float>>& getFeatures() const
+    {
+        requireFeatureMajor();
+        return data_;
+    }
 
     /**
      * @brief Build a single sample as a feature vector, regardless of layout.
@@ -106,13 +116,38 @@ public:
     const std::vector<int>& getLabels() const { return labels_; }
 
     /**
-     * @brief Move the feature-major matrix and labels out, leaving this reset.
+     * @brief Move the feature-major matrix and the labels out in one go,
+     *        leaving this object reset.
      */
-    std::pair<std::vector<std::vector<float>>, std::vector<int>> moveData() {
+    std::pair<std::vector<std::vector<float>>, std::vector<int>> moveData()
+    {
+        requireFeatureMajor();
         auto features = std::move(data_);
         auto labels = std::move(labels_);
         reset();
-        return {std::move(features), std::move(labels)};
+        return { std::move(features), std::move(labels) };
+    }
+
+    /**
+     * @brief Move just the feature-major matrix out. The labels stay behind, so
+     *        moveLabels() can still retrieve them afterwards.
+     * @throws std::logic_error if the layout is SampleMajor.
+     */
+    std::vector<std::vector<float>> moveFeatures()
+    {
+        requireFeatureMajor();
+        auto features = std::move(data_);
+        data_.clear();
+        numFeatures_ = 0;
+        return features;
+    }
+
+    /** @brief Move just the labels out, leaving the feature matrix untouched. */
+    std::vector<int> moveLabels() noexcept
+    {
+        auto labels = std::move(labels_);
+        labels_.clear();
+        return labels;
     }
 
     size_t getNumFeatures() const noexcept { return numFeatures_; }
@@ -130,6 +165,15 @@ public:
     }
 
 private:
+    void requireFeatureMajor() const
+    {
+        if (layout_ == DataLayout::SampleMajor) {
+            throw std::logic_error(
+                "The feature-major matrix is not populated under DataLayout::SampleMajor; "
+                "use getSample()/ArffFiles::getData() instead");
+        }
+    }
+
     DataLayout layout_ = DataLayout::FeatureMajor;
     size_t numFeatures_ = 0;
     size_t numSamples_ = 0;

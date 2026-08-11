@@ -638,3 +638,138 @@ TEST_CASE("Unstattable path falls through to the open error", "[ArffFiles][Error
     Arff arff;
     REQUIRE_THROWS_AS(arff.load(tmp.string()), std::invalid_argument);
 }
+
+// ---------------------------------------------------------------------------
+// Consistency fixes (v2.0.0 review).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("moveX and moveY are independent", "[ArffFiles][Move]")
+{
+    Arff arff;
+    arff.load(Paths::datasets("iris"));
+    auto X = arff.moveX();
+    auto y = arff.moveY();          // must survive the moveX() above
+    REQUIRE(X.size() == 4);
+    REQUIRE(X[0].size() == 150);
+    REQUIRE(y.size() == 150);
+
+    SECTION("order does not matter")
+    {
+        Arff other;
+        other.load(Paths::datasets("iris"));
+        auto y2 = other.moveY();
+        auto X2 = other.moveX();
+        REQUIRE(X2.size() == 4);
+        REQUIRE(y2.size() == 150);
+    }
+}
+
+TEST_CASE("getX under SampleMajor reports the layout mismatch", "[ArffFiles][DataLayout]")
+{
+    Arff arff;
+    arff.load(Paths::datasets("iris"), DataLayout::SampleMajor);
+
+    REQUIRE_THROWS_AS(arff.getX(), std::logic_error);
+    REQUIRE_THROWS_WITH(arff.getX(),
+        Catch::Matchers::ContainsSubstring("not populated under DataLayout::SampleMajor"));
+    REQUIRE_THROWS_AS(arff.moveX(), std::logic_error);
+
+    // The layout-agnostic accessors still work.
+    REQUIRE(arff.getData().size() == 150);
+    REQUIRE(arff.getY().size() == 150);
+}
+
+TEST_CASE("summary() rejects the same files as load()", "[ArffFiles][Summary][Error]")
+{
+    REQUIRE_THROWS_WITH(Arff::summary(Paths::error_datasets("duplicate_attributes")),
+        Catch::Matchers::ContainsSubstring("Duplicate attribute name"));
+}
+
+TEST_CASE("summary() class labels match getLabels()", "[ArffFiles][Summary]")
+{
+    SECTION("first-appearance order, not alphabetical")
+    {
+        // glass's first data row is 'build wind float', which sorts after
+        // 'containers': a std::set would reorder them.
+        Arff arff;
+        arff.load(Paths::datasets("glass"), "Type");
+        auto summary = Arff::summary(Paths::datasets("glass"), "Type");
+        REQUIRE(summary.classLabels == arff.getLabels());
+        REQUIRE(summary.classLabels[0] == "build wind float");
+    }
+    SECTION("all-digit labels get the same 'Class N' form")
+    {
+        Arff arff;
+        arff.load(Paths::datasets("kdd_JapaneseVowels"), "speaker");
+        auto summary = Arff::summary(Paths::datasets("kdd_JapaneseVowels"), "speaker");
+        REQUIRE(summary.classLabels == arff.getLabels());
+        REQUIRE(summary.classLabels[0] == "Class 1");
+    }
+}
+
+TEST_CASE("ARFF keywords are case-insensitive", "[ArffFiles]")
+{
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_mixed_case.arff";
+    {
+        std::ofstream out(tmp);
+        out << "@RELATION mixed\n@Attribute f1 real\n@ATTRIBUTE class {a,b}\n@Data\n1.0,a\n2.0,b\n";
+    }
+    Arff arff;
+    arff.load(tmp.string());
+    REQUIRE(arff.getNumFeatures() == 1);
+    REQUIRE(arff.getSize() == 2);
+    REQUIRE(arff.getClassName() == "class");
+    fs::remove(tmp);
+}
+
+TEST_CASE("split() is callable without an instance", "[ArffFiles]")
+{
+    auto tokens = Arff::split(" a , b ,c ", ',');
+    REQUIRE(tokens == std::vector<std::string>{ "a", "b", "c" });
+}
+
+TEST_CASE("getLabels() on an unloaded reader returns empty", "[ArffFiles]")
+{
+    Arff arff;
+    REQUIRE(arff.getLabels().empty());   // used to throw std::out_of_range
+}
+
+TEST_CASE("Missing-value lines are counted", "[ArffFiles][MissingValues]")
+{
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_missing_count.arff";
+    {
+        std::ofstream out(tmp);
+        out << "@relation miss\n@attribute f1 real\n@attribute f2 real\n@attribute class {a,b}\n@data\n"
+               "1.0,2.0,a\n?,3.0,b\n4.0,?,a\n5.0,6.0,b\n7.0,8.0,?\n";
+    }
+    SECTION("load")
+    {
+        Arff arff;
+        arff.load(tmp.string());
+        REQUIRE(arff.getSize() == 2);
+        REQUIRE(arff.getMissingValueLines() == 3);
+    }
+    SECTION("summary agrees")
+    {
+        auto summary = Arff::summary(tmp.string());
+        REQUIRE(summary.numSamples == 2);
+        REQUIRE(summary.numMissingValueLines == 3);
+    }
+    SECTION("counter resets between loads")
+    {
+        Arff arff;
+        arff.load(tmp.string());
+        arff.load(Paths::datasets("iris"));
+        REQUIRE(arff.getMissingValueLines() == 0);
+    }
+    fs::remove(tmp);
+}
+
+TEST_CASE("ArffEncoder::getLabels is not noexcept", "[ArffFiles][Encoder]")
+{
+    ArffEncoder encoder;
+    encoder.encodeLabel("a");
+    STATIC_REQUIRE_FALSE(noexcept(encoder.getLabels()));
+}
