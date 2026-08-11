@@ -1,12 +1,11 @@
 import re
 from conan import ConanFile
-from conan.tools.files import copy
+from conan.tools.files import copy, load
 from conan.tools.cmake import CMakeToolchain, CMakeDeps
 
 
 class ArffFilesConan(ConanFile):
     name = "arff-files"
-    version = "2.0.0"
     description = "Header-only library to read ARFF (Attribute-Relation \
         File Format) files and return STL vectors with the data read."
     url = "https://github.com/rmontanana/ArffFiles"
@@ -25,17 +24,19 @@ class ArffFilesConan(ConanFile):
     package_type = "header-library"
     settings = "build_type", "compiler", "arch", "os"
 
-    def init(self):
-        # Read the CMakeLists.txt file to get the version
-        with open("CMakeLists.txt", "r") as f:
-            lines = f.readlines()
-        for line in lines:
-            if "VERSION" in line:
-                # Extract the version number using regex
-                match = re.search(r"VERSION\s+(\d+\.\d+\.\d+)", line)
-                if match:
-                    self.version = match.group(1)
-                    break
+    def set_version(self):
+        # CMakeLists.txt is the single source of truth for the version. The
+        # pattern is anchored on project(...) so that cmake_minimum_required's
+        # own VERSION keyword can never be picked up by mistake.
+        content = load(self, "CMakeLists.txt")
+        match = re.search(
+            r"project\s*\([^\)]*VERSION\s+(\d+\.\d+\.\d+)",
+            content,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not match:
+            raise Exception("Could not read the version from CMakeLists.txt")
+        self.version = match.group(1)
 
     def build_requirements(self):
         self.tool_requires("cmake/[>=3.15]")

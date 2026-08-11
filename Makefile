@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
-.PHONY: help build test clean conan-build
+.PHONY: help build test clean coverage conan-build conan-upload
 
 f_debug = build_debug
 test_targets = unit_tests_arffFiles
@@ -53,6 +53,18 @@ conan-build: ## Build Conan package locally
 	@echo ">>> Building Conan package...";
 	@conan create . --profile default
 	@echo ">>> Done";
+
+conan-upload: ## Upload the created package to the Cimmeria remote
+	@if [ -z "$(version)" ]; then echo ">>> Could not read the version from CMakeLists.txt"; exit 1; fi; \
+	if ! conan remote list | grep -q "Cimmeria"; then \
+		echo ">>> Remote 'Cimmeria' is not configured. To set it up:"; \
+		echo "    conan remote add Cimmeria https://conan.rmontanana.es/artifactory/api/conan/Cimmeria"; \
+		echo "    conan remote login Cimmeria <username>"; \
+		exit 1; \
+	fi; \
+	echo ">>> Uploading arff-files/$(version) to Cimmeria..."; \
+	conan upload arff-files/$(version) --remote=Cimmeria; \
+	echo ">>> Done"
 
 coverage: ## Run tests with code coverage report
 	@echo ">>> Building with code coverage...";

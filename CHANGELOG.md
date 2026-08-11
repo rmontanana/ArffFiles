@@ -33,8 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
-- Conan packaging updated to export the modular `include/` tree; version is read
-  from `CMakeLists.txt` again (no longer hard-coded).
+- Conan packaging updated to export the modular `include/` tree; the version is
+  no longer hard-coded in `conanfile.py` — `set_version()` reads it from the
+  `project()` call in `CMakeLists.txt`, the single source of truth.
+- `make conan-upload` target to push the created package to the Cimmeria remote,
+  matching the *folding* and *fimdlp* Makefiles.
 - `config.h.in` restored to a CMake template so the version is generated from
   `PROJECT_VERSION` in a single place.
 - Includes every change released in 1.2.2 (see below).
