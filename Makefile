@@ -5,6 +5,9 @@ SHELL := /bin/bash
 f_debug = build_debug
 test_targets = unit_tests_arffFiles
 n_procs = -j 16
+# The unbalanced parenthesis of "project(ArffFiles" would break make's own paren
+# matching inside $(shell ...), so the pattern is anchored on "project" instead.
+version := $(shell grep -A2 "^project" CMakeLists.txt | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p' | head -1)
 
 define ClearTests
 	@for t in $(test_targets); do \
@@ -25,7 +28,7 @@ clean: ## Clean the tests info
 	@echo ">>> Done";
 
 build: ## Build a debug version of the project
-	@echo ">>> Building Debug Folding...";
+	@echo ">>> Building Debug ArffFiles...";
 	@if [ -d $(f_debug) ]; then rm -rf $(f_debug); fi
 	@mkdir $(f_debug); 
 	conan install . -of $(f_debug) -s build_type=Debug -b missing 
@@ -81,7 +84,9 @@ coverage: ## Run tests with code coverage report
 
 help: ## Show help message
 	@IFS=$$'\n' ; \
-	help_lines=(`grep -Fh "##" $(MAKEFILE_LIST) | grep -Fv grep | sed -e 's/\\$$//' | sed -e 's/##/:/'`); \
+	help_lines=(`grep -hE '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | sed -e 's/\\$$//' | sed -e 's/##/:/'`); \
+	printf "%s\n" "ArffFiles library v$(version)"; \
+	printf "%s\n\n" "Header-only library to read ARFF files into STL vectors"; \
 	printf "%s\n\n" "Usage: make [task]"; \
 	printf "%-20s %s\n" "task" "help" ; \
 	printf "%-20s %s\n" "------" "----" ; \
