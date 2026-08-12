@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include "ArffFiles/ArffEncoder.hpp"
@@ -38,28 +39,42 @@ namespace ArffFiles {
      *
      * Parses an ARFF file into a numeric feature matrix and an integer label vector,
      * factorizing categorical attributes automatically. Feature storage is delegated
-     * to ArffData (so the in-memory DataLayout is selectable) and label/categorical
+     * to BasicArffData (so the in-memory DataLayout is selectable) and label
      * factorization to ArffEncoder.
      *
+     * The file is streamed: rows are tokenized, encoded and written into the matrix
+     * as they are read, so neither the raw text nor an intermediate copy of the
+     * categorical columns is ever held in memory.
+     *
      * The class is single-instance, single-threaded: create one, call load(), then
-     * read the data via the getters. Static summary()/trim()/split() helpers are
-     * stateless and safe to call concurrently.
+     * read the data via the getters. The static summary()/trim()/split()/stateLabel()
+     * helpers are stateless and safe to call concurrently.
+     *
+     * @tparam T Scalar type of the feature matrix. Pick it to match your data:
+     *         ArffFiles (float) is enough for the decimal precision of typical ARFF
+     *         datasets, ArffFilesD (double) keeps more than 7 significant digits.
      */
-    class ArffFiles {
+    template <typename T>
+    class BasicArffFiles {
+        static_assert(std::is_floating_point<T>::value,
+            "BasicArffFiles requires a floating-point scalar type");
+
     public:
+        using value_type = T;
+
         // Resource limits (guard against malformed or hostile inputs).
         static constexpr size_t DEFAULT_MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
         static constexpr size_t DEFAULT_MAX_SAMPLES = 1000000;
         static constexpr size_t DEFAULT_MAX_FEATURES = 10000;
 
-        ArffFiles() = default;
-        ~ArffFiles() = default;
+        BasicArffFiles() = default;
+        ~BasicArffFiles() = default;
 
         // Move-only: instances own potentially large buffers.
-        ArffFiles(ArffFiles&&) noexcept = default;
-        ArffFiles& operator=(ArffFiles&&) noexcept = default;
-        ArffFiles(const ArffFiles&) = delete;
-        ArffFiles& operator=(const ArffFiles&) = delete;
+        BasicArffFiles(BasicArffFiles&&) noexcept = default;
+        BasicArffFiles& operator=(BasicArffFiles&&) noexcept = default;
+        BasicArffFiles(const BasicArffFiles&) = delete;
+        BasicArffFiles& operator=(const BasicArffFiles&) = delete;
 
         // ==================== Loading API ====================
 
@@ -71,16 +86,18 @@ namespace ArffFiles {
          * @param layout In-memory layout of the resulting feature matrix.
          * @return Reference to *this, to allow chaining.
          */
-        ArffFiles& load(const std::string& fileName, bool classLast = true,
+        BasicArffFiles& load(const std::string& fileName, bool classLast = true,
             DataLayout layout = DataLayout::FeatureMajor)
         {
             if (fileName.empty()) {
                 throw std::invalid_argument("File name cannot be empty");
             }
 
-            // loadCommon() already rejects a header with no attributes and an
+            std::ifstream file;
+            std::string firstDataLine;
+            // parseHeader() already rejects a header with no attributes and an
             // attribute with an empty name, so neither needs re-checking here.
-            loadCommon(fileName);
+            parseHeader(fileName, file, firstDataLine);
 
             int labelIndex;
             if (classLast) {
@@ -96,12 +113,12 @@ namespace ArffFiles {
             }
 
             preprocessDataset();
-            generateDataset(labelIndex, layout);
+            parseDataSection(file, firstDataLine, labelIndex, layout);
             return *this;
         }
 
         /** @brief Load a file selecting the class by name. */
-        ArffFiles& load(const std::string& fileName, const std::string& name,
+        BasicArffFiles& load(const std::string& fileName, const std::string& name,
             DataLayout layout = DataLayout::FeatureMajor)
         {
             if (fileName.empty()) {
@@ -111,7 +128,9 @@ namespace ArffFiles {
                 throw std::invalid_argument("Class name cannot be empty");
             }
 
-            loadCommon(fileName);
+            std::ifstream file;
+            std::string firstDataLine;
+            parseHeader(fileName, file, firstDataLine);
 
             int labelIndex = -1;
             for (size_t i = 0; i < attributes_.size(); ++i) {
@@ -128,34 +147,34 @@ namespace ArffFiles {
             }
 
             preprocessDataset();
-            generateDataset(labelIndex, layout);
+            parseDataSection(file, firstDataLine, labelIndex, layout);
             return *this;
         }
 
         /** @brief Overload to keep string literals from binding to the bool overload. */
-        ArffFiles& load(const std::string& fileName, const char* name,
+        BasicArffFiles& load(const std::string& fileName, const char* name,
             DataLayout layout = DataLayout::FeatureMajor)
         {
             return load(fileName, std::string(name), layout);
         }
 
         /** @brief Load with the class as the last attribute and an explicit layout. */
-        ArffFiles& load(const std::string& fileName, DataLayout layout)
+        BasicArffFiles& load(const std::string& fileName, DataLayout layout)
         {
             return load(fileName, true, layout);
         }
 
         // ==================== Fluent helpers ====================
 
-        ArffFiles& withClassLast(const std::string& fileName, DataLayout layout = DataLayout::FeatureMajor)
+        BasicArffFiles& withClassLast(const std::string& fileName, DataLayout layout = DataLayout::FeatureMajor)
         {
             return load(fileName, true, layout);
         }
-        ArffFiles& withClassFirst(const std::string& fileName, DataLayout layout = DataLayout::FeatureMajor)
+        BasicArffFiles& withClassFirst(const std::string& fileName, DataLayout layout = DataLayout::FeatureMajor)
         {
             return load(fileName, false, layout);
         }
-        ArffFiles& withClassNamed(const std::string& fileName, const std::string& name,
+        BasicArffFiles& withClassNamed(const std::string& fileName, const std::string& name,
             DataLayout layout = DataLayout::FeatureMajor)
         {
             return load(fileName, name, layout);
@@ -194,15 +213,15 @@ namespace ArffFiles {
 
         // ==================== Getters ====================
 
-        std::vector<std::vector<float>>& getX() { return data_.getFeatures(); }
-        const std::vector<std::vector<float>>& getX() const { return data_.getFeatures(); }
+        std::vector<std::vector<T>>& getX() { return data_.getFeatures(); }
+        const std::vector<std::vector<T>>& getX() const { return data_.getFeatures(); }
         std::vector<int>& getY() { return data_.getLabels(); }
         const std::vector<int>& getY() const { return data_.getLabels(); }
 
         /** @brief Sample-major copy of the feature matrix (works for any layout). */
-        std::vector<std::vector<float>> getData() const
+        std::vector<std::vector<T>> getData() const
         {
-            std::vector<std::vector<float>> samples;
+            std::vector<std::vector<T>> samples;
             samples.reserve(data_.getNumSamples());
             for (size_t s = 0; s < data_.getNumSamples(); ++s) {
                 samples.push_back(data_.getSample(s));
@@ -210,8 +229,8 @@ namespace ArffFiles {
             return samples;
         }
 
-        const std::vector<std::string>& getLines() const { return lines_; }
-        size_t getSize() const { return lines_.size(); }
+        /** @brief Number of samples loaded. */
+        size_t getSize() const noexcept { return data_.getNumSamples(); }
 
         /**
          * @brief Data lines dropped by the last load() because they contained an
@@ -240,9 +259,8 @@ namespace ArffFiles {
         // Move-enabled getters. WARNING: these move data out, leaving the object
         // empty. moveX() and moveY() are independent: calling one does not
         // discard what the other would return.
-        std::vector<std::vector<float>> moveX() { return data_.moveFeatures(); }
+        std::vector<std::vector<T>> moveX() { return data_.moveFeatures(); }
         std::vector<int> moveY() noexcept { return data_.moveLabels(); }
-        std::vector<std::string> moveLines() noexcept { return std::move(lines_); }
         std::map<std::string, std::vector<std::string>> moveStates() noexcept { return std::move(states_); }
         std::vector<std::pair<std::string, std::string>> moveAttributes() noexcept { return std::move(attributes_); }
         std::map<std::string, bool> moveNumericAttributes() noexcept { return std::move(numeric_features_); }
@@ -294,130 +312,57 @@ namespace ArffFiles {
             }
         }
 
+        /** @brief Parse @p token into the scalar type, or throw for this feature. */
+        T parseNumeric(const std::string& token, size_t sampleIdx, size_t featureIdx) const
+        {
+            try {
+                if constexpr (std::is_same_v<T, float>) {
+                    return std::stof(token);
+                } else {
+                    return std::stod(token);
+                }
+            }
+            catch (const std::exception&) {
+                throw std::invalid_argument("Invalid numeric value '" + token + "' at sample " +
+                    std::to_string(sampleIdx) + ", feature " +
+                    attributes_[featureIdx].first);
+            }
+        }
+
         /**
-         * @brief Factorize categorical labels into integer codes, recording the
-         *        ordered state labels for @p feature. All-digit labels are stored as
-         *        "Class <value>" to keep them readable.
+         * @brief Encode @p value for @p feature, recording a newly seen label in
+         *        states_ so the state list keeps first-appearance order.
          */
-        std::vector<int> factorize(const std::string& feature, const std::vector<std::string>& labels_t)
+        int encodeValue(ArffEncoder& encoder, const std::string& feature, const std::string& value)
         {
-            states_.at(feature).clear();
-            ArffEncoder encoder;
-            std::vector<int> yy;
-            yy.reserve(labels_t.size());
-            for (const std::string& label : labels_t) {
-                bool isNew = !encoder.hasLabel(label);
-                int code = encoder.encodeLabel(label);
-                if (isNew) {
-                    states_[feature].push_back(stateLabel(label));
-                }
-                yy.push_back(code);
+            if (!encoder.hasLabel(value)) {
+                states_[feature].push_back(stateLabel(value));
             }
-            return yy;
+            return encoder.encodeLabel(value);
         }
 
-        void generateDataset(int labelIndex, DataLayout layout)
+        /**
+         * @brief Open @p fileName and read its header, stopping at the first data
+         *        line, which is returned in @p firstDataLine.
+         *
+         * The stream is left positioned just after that line so parseDataSection()
+         * can carry on from there.
+         */
+        void parseHeader(const std::string& fileName, std::ifstream& file, std::string& firstDataLine)
         {
-            const size_t numSamples = lines_.size();
-            const size_t numFeatures = attributes_.size();
-
-            if (numSamples == 0) {
-                throw std::invalid_argument("No data samples found in file");
-            }
-            if (numFeatures == 0) {
-                throw std::invalid_argument("No feature attributes found");
-            }
-
-            data_.initialize(numFeatures, numSamples, layout);
-
-            std::vector<bool> isNumericFeature(numFeatures);
-            for (size_t i = 0; i < numFeatures; ++i) {
-                isNumericFeature[i] = numeric_features_.at(attributes_[i].first);
-            }
-
-            std::vector<std::vector<std::string>> categoricalData(numFeatures);
-            for (size_t i = 0; i < numFeatures; ++i) {
-                if (!isNumericFeature[i]) {
-                    categoricalData[i].reserve(numSamples);
-                }
-            }
-
-            std::vector<std::string> yy;
-            yy.reserve(numSamples);
-
-            for (size_t sampleIdx = 0; sampleIdx < numSamples; ++sampleIdx) {
-                const auto tokens = split(lines_[sampleIdx], ',');
-
-                const size_t expectedTokens = numFeatures + 1;
-                if (tokens.size() != expectedTokens) {
-                    throw std::invalid_argument("Sample " + std::to_string(sampleIdx) + " has " +
-                        std::to_string(tokens.size()) + " tokens, expected " +
-                        std::to_string(expectedTokens));
-                }
-
-                int pos = 0;
-                int featureIdx = 0;
-                for (const auto& token : tokens) {
-                    if (pos++ == labelIndex) {
-                        if (token.empty()) {
-                            throw std::invalid_argument("Empty class label at sample " + std::to_string(sampleIdx));
-                        }
-                        yy.push_back(token);
-                    } else {
-                        // tokens.size() == numFeatures + 1 was checked above and
-                        // exactly one token is the label, so featureIdx stays in range.
-                        if (isNumericFeature[featureIdx]) {
-                            try {
-                                data_.set(featureIdx, sampleIdx, std::stof(token));
-                            }
-                            catch (const std::exception&) {
-                                throw std::invalid_argument("Invalid numeric value '" + token + "' at sample " +
-                                    std::to_string(sampleIdx) + ", feature " +
-                                    attributes_[featureIdx].first);
-                            }
-                        } else {
-                            if (token.empty()) {
-                                throw std::invalid_argument("Empty categorical value at sample " +
-                                    std::to_string(sampleIdx) + ", feature " +
-                                    attributes_[featureIdx].first);
-                            }
-                            categoricalData[featureIdx].push_back(token);
-                        }
-                        featureIdx++;
-                    }
-                }
-            }
-
-            for (size_t featureIdx = 0; featureIdx < numFeatures; ++featureIdx) {
-                if (!isNumericFeature[featureIdx]) {
-                    const auto& featureName = attributes_[featureIdx].first;
-                    auto encodedValues = factorize(featureName, categoricalData[featureIdx]);
-                    for (size_t sampleIdx = 0; sampleIdx < numSamples; ++sampleIdx) {
-                        data_.set(featureIdx, sampleIdx, static_cast<float>(encodedValues[sampleIdx]));
-                    }
-                }
-            }
-
-            auto labelCodes = factorize(className_, yy);
-            for (size_t sampleIdx = 0; sampleIdx < numSamples; ++sampleIdx) {
-                data_.setLabel(sampleIdx, labelCodes[sampleIdx]);
-            }
-        }
-
-        void loadCommon(const std::string& fileName)
-        {
-            lines_.clear();
             attributes_.clear();
             states_.clear();
             numeric_features_.clear();
             className_.clear();
             classType_.clear();
             missing_value_lines_ = 0;
+            data_.reset();
+            firstDataLine.clear();
 
             validateFilePath(fileName);
             validateResourceLimits(fileName);
 
-            std::ifstream file(fileName);
+            file.open(fileName);
             if (!file.is_open()) {
                 throw std::invalid_argument("Unable to open file: " + fileName);
             }
@@ -426,10 +371,6 @@ namespace ArffFiles {
             std::string keyword, attribute, type, type_w;
             while (getline(file, line)) {
                 if (line.empty() || line[0] == '%' || line == "\r" || line == " ") {
-                    continue;
-                }
-                // Sparse data format ('{ ... }') is not yet supported; skip such lines.
-                if (line[0] == '{') {
                     continue;
                 }
 
@@ -462,24 +403,111 @@ namespace ArffFiles {
                 if (line[0] == '@') {
                     continue;
                 }
-                if (containsMissingValue(line)) {
-                    ++missing_value_lines_;
-                    continue;
-                }
-                lines_.push_back(line);
+                firstDataLine = line;   // start of the data section
+                break;
             }
 
             if (attributes_.empty()) {
                 throw std::invalid_argument("No attributes found in file");
             }
-            if (lines_.empty()) {
-                throw std::invalid_argument("No data samples found in file");
-            }
-
-            validateResourceLimits(fileName, lines_.size(), attributes_.size());
+            validateResourceLimits(fileName, attributes_.size());
 
             for (const auto& attribute : attributes_) {
                 states_[attribute.first] = std::vector<std::string>();
+            }
+        }
+
+        /**
+         * @brief Stream the data section straight into the feature matrix.
+         *
+         * Each row is tokenized, its values converted or encoded on the spot, and
+         * appended to the matrix. Nothing accumulates across rows except the
+         * matrix itself, the labels and the per-feature encoders.
+         */
+        void parseDataSection(std::ifstream& file, const std::string& firstLine,
+            int labelIndex, DataLayout layout)
+        {
+            const size_t numFeatures = attributes_.size();
+            if (numFeatures == 0) {
+                throw std::invalid_argument("No feature attributes found");
+            }
+
+            data_.initialize(numFeatures, layout);
+
+            std::vector<bool> isNumericFeature(numFeatures);
+            for (size_t i = 0; i < numFeatures; ++i) {
+                isNumericFeature[i] = numeric_features_.at(attributes_[i].first);
+            }
+            std::vector<ArffEncoder> featureEncoders(numFeatures);
+            ArffEncoder classEncoder;
+
+            const size_t expectedTokens = numFeatures + 1;
+            std::vector<T> values(numFeatures);
+            std::string line = firstLine;
+            size_t sampleIdx = 0;
+            bool haveLine = !firstLine.empty();
+
+            while (haveLine || getline(file, line)) {
+                haveLine = false;
+                if (line.empty() || line[0] == '%' || line == "\r" || line == " ") {
+                    continue;
+                }
+                // Sparse data format ('{ ... }') is not yet supported; skip such lines.
+                if (line[0] == '{') {
+                    continue;
+                }
+                if (line[0] == '@') {
+                    continue;
+                }
+                if (containsMissingValue(line)) {
+                    ++missing_value_lines_;
+                    continue;
+                }
+
+                const auto tokens = split(line, ',');
+                if (tokens.size() != expectedTokens) {
+                    throw std::invalid_argument("Sample " + std::to_string(sampleIdx) + " has " +
+                        std::to_string(tokens.size()) + " tokens, expected " +
+                        std::to_string(expectedTokens));
+                }
+
+                int pos = 0;
+                size_t featureIdx = 0;
+                int labelCode = 0;
+                for (const auto& token : tokens) {
+                    if (pos++ == labelIndex) {
+                        if (token.empty()) {
+                            throw std::invalid_argument("Empty class label at sample " + std::to_string(sampleIdx));
+                        }
+                        labelCode = encodeValue(classEncoder, className_, token);
+                    } else {
+                        // tokens.size() == numFeatures + 1 was checked above and
+                        // exactly one token is the label, so featureIdx stays in range.
+                        if (isNumericFeature[featureIdx]) {
+                            values[featureIdx] = parseNumeric(token, sampleIdx, featureIdx);
+                        } else {
+                            if (token.empty()) {
+                                throw std::invalid_argument("Empty categorical value at sample " +
+                                    std::to_string(sampleIdx) + ", feature " +
+                                    attributes_[featureIdx].first);
+                            }
+                            values[featureIdx] = static_cast<T>(
+                                encodeValue(featureEncoders[featureIdx], attributes_[featureIdx].first, token));
+                        }
+                        ++featureIdx;
+                    }
+                }
+
+                data_.appendSample(values, labelCode);
+                if (++sampleIdx > DEFAULT_MAX_SAMPLES) {
+                    throw std::invalid_argument("Number of samples (" + std::to_string(sampleIdx) +
+                        ") exceeds maximum allowed (" +
+                        std::to_string(DEFAULT_MAX_SAMPLES) + ")");
+                }
+            }
+
+            if (sampleIdx == 0) {
+                throw std::invalid_argument("No data samples found in file");
             }
         }
 
@@ -511,8 +539,13 @@ namespace ArffFiles {
             // above, and canonical() never yields a path containing one.
         }
 
-        static void validateResourceLimits(const std::string& fileName, size_t sampleCount = 0,
-            size_t featureCount = 0)
+        /**
+         * @brief Check the file size and the attribute count against the limits.
+         *
+         * The sample limit is not checked here: rows are counted as they stream
+         * into the matrix, so parseDataSection() enforces it there.
+         */
+        static void validateResourceLimits(const std::string& fileName, size_t featureCount = 0)
         {
             try {
                 if (std::filesystem::exists(fileName)) {
@@ -528,11 +561,6 @@ namespace ArffFiles {
                 // Ignore: continue without the size check.
             }
 
-            if (sampleCount > DEFAULT_MAX_SAMPLES) {
-                throw std::invalid_argument("Number of samples (" + std::to_string(sampleCount) +
-                    ") exceeds maximum allowed (" +
-                    std::to_string(DEFAULT_MAX_SAMPLES) + ")");
-            }
             if (featureCount > DEFAULT_MAX_FEATURES) {
                 throw std::invalid_argument("Number of features (" + std::to_string(featureCount) +
                     ") exceeds maximum allowed (" +
@@ -622,7 +650,7 @@ namespace ArffFiles {
                     if (attribute.empty()) {
                         throw std::invalid_argument("Empty attribute name in line: " + line);
                     }
-                    // Same rejection loadCommon() applies, so summary() and
+                    // Same rejection parseHeader() applies, so summary() and
                     // load() accept exactly the same set of files.
                     for (const auto& existing : attributes) {
                         if (existing.first == trim(attribute)) {
@@ -771,8 +799,7 @@ namespace ArffFiles {
         }
 
     private:
-        ArffData data_;
-        std::vector<std::string> lines_;
+        BasicArffData<T> data_;
         std::map<std::string, bool> numeric_features_;
         std::vector<std::pair<std::string, std::string>> attributes_;
         std::string className_;
@@ -780,6 +807,11 @@ namespace ArffFiles {
         std::map<std::string, std::vector<std::string>> states_;
         size_t missing_value_lines_ = 0;
     };
+
+    /** @brief Single-precision reader (the default). */
+    using ArffFiles = BasicArffFiles<float>;
+    /** @brief Double-precision reader. */
+    using ArffFilesD = BasicArffFiles<double>;
 
 } // namespace ArffFiles
 

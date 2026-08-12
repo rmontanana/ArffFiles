@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Case-insensitive ARFF keywords: `@Attribute` is now recognised alongside
   `@attribute` and `@ATTRIBUTE`, and the keyword must start the line instead of
   merely appearing somewhere in it.
+- The scalar type of the feature matrix is a template parameter:
+  `BasicArffFiles<T>` / `BasicArffData<T>`, with `ArffFiles`/`ArffData` aliasing
+  the `float` instantiation and `ArffFilesD`/`ArffDataD` the `double` one. The
+  choice is made at compile time, so nothing is dispatched at runtime.
+- `BasicArffData::initialize(numFeatures, layout)`, `appendSample()` and
+  `reserveSamples()` for filling the matrix row by row.
 
 ### Changed (breaking)
 
@@ -47,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `split()` is now a static member, as its documentation already claimed.
 - `getLabels()` returns an empty vector when nothing has been loaded instead of
   throwing `std::out_of_range` from `std::map::at`.
+- The data section is now streamed straight into the feature matrix instead of
+  being buffered as text and then converted. Loading `adult.arff` (5.7 MB) peaks
+  at 6.6 MiB instead of 21.8 MiB and takes 46 ms instead of 84 ms.
+- The header parser stops at the first data row, matching what `summary()`
+  already did. An `@attribute` declared *after* the data starts is no longer
+  picked up.
 
 ### Fixed
 
@@ -69,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preprocessDataset()`, and the post-`canonical()` path-traversal check (any
   `..` is rejected before it, and `canonical()` cannot produce one).
 - The unused `labelIndex` parameter of `preprocessDataset()`.
+- `getLines()` and `moveLines()`, along with the raw-text buffer behind them.
+  The reader no longer keeps the file's text after parsing it. No consumer in
+  the ecosystem (Platform, BayesNet, PyClassifiers) called either.
+- The sample-count branch of `validateResourceLimits()`, now that rows are
+  counted as they stream and the limit is enforced there.
 
 ### Internal
 

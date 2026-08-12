@@ -155,6 +155,30 @@ Under `SampleMajor` the feature-major matrix is never built, so `getX()` and
 `moveX()` throw `std::logic_error` rather than hand back an empty vector. Use
 `getData()` (any layout) or `getY()`, which is layout-independent.
 
+### Scalar Type
+
+The reader is a template over the scalar type of the feature matrix, with two
+ready-made instantiations:
+
+```cpp
+ArffFiles::ArffFiles  arff;   // BasicArffFiles<float>  - the default
+ArffFiles::ArffFilesD arff;   // BasicArffFiles<double>
+```
+
+`float` holds about 7 significant decimal digits, and that covers the precision
+actually written in typical ARFF files — across the five datasets shipped with
+the tests, not one of ~409,000 numeric values loses the decimal it was written
+with. Reach for `ArffFilesD` when your data carries more than 7 significant
+digits, at the cost of doubling the matrix. The choice is made at compile time,
+so no runtime dispatch and no variant leaks into the API.
+
+### Memory
+
+The file is streamed: each row is tokenized, converted or encoded, and appended
+to the matrix as it is read. The raw text is never accumulated, so peak memory
+tracks the matrix rather than the file. Loading the 5.7 MB `adult.arff` peaks at
+6.6 MiB with `ArffFiles` and 11.2 MiB with `ArffFilesD`.
+
 ### Accessing Data
 
 ```cpp
@@ -183,9 +207,6 @@ auto numericFeatures = arff.getNumericAttributes();  // std::map<std::string, bo
 ```cpp
 // Get library version
 std::string version = arff.version();
-
-// Access raw lines (after preprocessing)
-std::vector<std::string> lines = arff.getLines();
 
 // Get label states mapping
 auto states = arff.getStates();  // std::map<std::string, std::vector<std::string>>

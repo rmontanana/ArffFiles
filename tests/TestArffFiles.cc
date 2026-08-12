@@ -48,9 +48,6 @@ TEST_CASE("Load Test", "[ArffFiles]")
     REQUIRE(arff.getLabels()[1] == "Iris-versicolor");
     REQUIRE(arff.getLabels()[2] == "Iris-virginica");
     REQUIRE(arff.getSize() == 150);
-    REQUIRE(arff.getLines().size() == 150);
-    REQUIRE(arff.getLines()[0] == "5.1,3.5,1.4,0.2,Iris-setosa");
-    REQUIRE(arff.getLines()[149] == "5.9,3.0,5.1,1.8,Iris-virginica");
     REQUIRE(arff.getX().size() == 4);  // 4 features
     for (int i = 0; i < 4; ++i) {
         REQUIRE(arff.getX()[i].size() == 150);  // 150 samples per feature
@@ -94,9 +91,6 @@ TEST_CASE("Load with class name", "[ArffFiles]")
     REQUIRE(arff.getLabels()[4] == "headlamps");
     REQUIRE(arff.getLabels()[5] == "containers");
     REQUIRE(arff.getSize() == 214);
-    REQUIRE(arff.getLines().size() == 214);
-    REQUIRE(arff.getLines()[0] == "1.51793,12.79,3.5,1.12,73.03,0.64,8.77,0,0,'build wind float'");
-    REQUIRE(arff.getLines()[149] == "1.51813,13.43,3.98,1.18,72.49,0.58,8.15,0,0,'build wind non-float'");
     REQUIRE(arff.getX().size() == 9);  // 9 features
     for (int i = 0; i < 9; ++i) {
         REQUIRE(arff.getX()[i].size() == 214);  // 214 samples per feature
@@ -146,8 +140,6 @@ TEST_CASE("Adult dataset", "[ArffFiles]")
     REQUIRE(arff.getLabels()[0] == "<=50K");
     REQUIRE(arff.getLabels()[1] == ">50K");
     REQUIRE(arff.getSize() == 45222);
-    REQUIRE(arff.getLines().size() == 45222);
-    REQUIRE(arff.getLines()[0] == "25, Private, 226802, 11th, 7, Never-married, Machine-op-inspct, Own-child, Black, Male, 0, 0, 40, United-States, <=50K");
     auto X = arff.getX();
     REQUIRE(X[0][0] == 25);
     REQUIRE(X[1][0] == 0);
@@ -615,9 +607,11 @@ TEST_CASE("Sample count limit is enforced", "[ArffFiles][Error][Limits]")
     fs::path tmp = fs::temp_directory_path() / "arff_too_many_samples.arff";
     {
         std::ofstream out(tmp);
-        out << "@relation big\n@attribute class {A}\n@data\n";
+        // A real feature besides the class: with a class-only header the loader
+        // reports "No feature attributes found" before it ever counts rows.
+        out << "@relation big\n@attribute f1 real\n@attribute class {A}\n@data\n";
         for (size_t i = 0; i <= 1000000; ++i) {
-            out << "A\n";
+            out << "0,A\n";
         }
     }
     Arff arff;
@@ -772,4 +766,80 @@ TEST_CASE("ArffEncoder::getLabels is not noexcept", "[ArffFiles][Encoder]")
     ArffEncoder encoder;
     encoder.encodeLabel("a");
     STATIC_REQUIRE_FALSE(noexcept(encoder.getLabels()));
+}
+
+// ---------------------------------------------------------------------------
+// Scalar type is a compile-time choice: BasicArffFiles<T>.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("The double instantiation loads the same data", "[ArffFiles][Scalar]")
+{
+    ArffFiles::ArffFiles single;
+    ArffFiles::ArffFilesD dbl;
+    single.load(Paths::datasets("iris"));
+    dbl.load(Paths::datasets("iris"));
+
+    STATIC_REQUIRE(std::is_same_v<ArffFiles::ArffFiles::value_type, float>);
+    STATIC_REQUIRE(std::is_same_v<ArffFiles::ArffFilesD::value_type, double>);
+    STATIC_REQUIRE(std::is_same_v<decltype(dbl.getX()), std::vector<std::vector<double>>&>);
+
+    REQUIRE(dbl.getSize() == single.getSize());
+    REQUIRE(dbl.getY() == single.getY());
+    REQUIRE(dbl.getLabels() == single.getLabels());
+    REQUIRE(dbl.getX().size() == single.getX().size());
+    for (size_t f = 0; f < single.getX().size(); ++f) {
+        for (size_t s = 0; s < single.getX()[f].size(); ++s) {
+            // iris round-trips through float, so narrowing the double back down
+            // reproduces the single-precision matrix bit for bit
+            REQUIRE(static_cast<float>(dbl.getX()[f][s]) == single.getX()[f][s]);
+        }
+    }
+}
+
+TEST_CASE("double keeps precision float cannot", "[ArffFiles][Scalar]")
+{
+    namespace fs = std::filesystem;
+    fs::path tmp = fs::temp_directory_path() / "arff_precision.arff";
+    {
+        std::ofstream out(tmp);
+        // 17 significant digits: beyond float's 6-7, inside double's 15-17
+        out << "@relation p\n@attribute f1 real\n@attribute class {a}\n@data\n"
+               "0.12345678901234567,a\n";
+    }
+    ArffFiles::ArffFiles single;
+    ArffFiles::ArffFilesD dbl;
+    single.load(tmp.string());
+    dbl.load(tmp.string());
+
+    const double written = 0.12345678901234567;
+    REQUIRE(dbl.getX()[0][0] == written);
+    REQUIRE(static_cast<double>(single.getX()[0][0]) != written);
+    fs::remove(tmp);
+}
+
+TEST_CASE("ArffData can be filled row by row", "[ArffFiles][Data]")
+{
+    ArffFiles::ArffData data;
+    data.initialize(2, DataLayout::FeatureMajor);
+    REQUIRE(data.getNumSamples() == 0);
+
+    data.reserveSamples(3);
+    data.appendSample({ 1.0f, 2.0f }, 0);
+    data.appendSample({ 3.0f, 4.0f }, 1);
+
+    REQUIRE(data.getNumSamples() == 2);
+    REQUIRE(data.getFeatures() == std::vector<std::vector<float>>{ { 1.0f, 3.0f }, { 2.0f, 4.0f } });
+    REQUIRE(data.getLabels() == std::vector<int>{ 0, 1 });
+
+    SECTION("and under SampleMajor too")
+    {
+        ArffFiles::ArffData flat;
+        flat.initialize(2, DataLayout::SampleMajor);
+        flat.reserveSamples(2);
+        flat.appendSample({ 1.0f, 2.0f }, 7);
+        flat.appendSample({ 3.0f, 4.0f }, 8);
+        REQUIRE(flat.getNumSamples() == 2);
+        REQUIRE(flat.getSample(1) == std::vector<float>{ 3.0f, 4.0f });
+        REQUIRE(flat.getLabel(1) == 8);
+    }
 }

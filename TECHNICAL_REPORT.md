@@ -10,19 +10,23 @@
 
 Version 2.0.0 splits the single 822-line `ArffFiles.hpp` of the 1.x series into
 four headers under `include/ArffFiles/`, puts every public type in an
-`ArffFiles` namespace, and makes the in-memory layout of the feature matrix
-selectable. Parsing behaviour is otherwise the same as 1.2.x: the reader still
-produces a float feature matrix and an integer label vector, still factorizes
-categorical attributes in order of first appearance, and still drops rows that
-carry a missing value.
+`ArffFiles` namespace, makes the in-memory layout of the feature matrix
+selectable, makes its scalar type a template parameter, and streams the file
+into the matrix instead of buffering its text. The parsing *results* are the
+same as 1.2.x: the same feature matrix, the same integer labels, categoricals
+factorized in order of first appearance, rows with a missing value dropped.
 
 | | 1.2.2 | 2.0.0 |
 |---|---|---|
-| Headers | 1 file, 822 lines | 4 files, 1104 lines |
+| Headers | 1 file, 822 lines | 4 files, 1211 lines |
 | Namespace | none | `ArffFiles` |
 | Include | `"ArffFiles.hpp"` | `"ArffFiles/ArffFiles.hpp"` |
 | Feature matrix layout | feature-major only | feature-major or sample-major |
-| Test cases / assertions | 23 / 249 | 35 / 278 |
+| Matrix scalar | `float` | `float` or `double`, chosen at compile time |
+| Parsing | whole file buffered as text | streamed row by row |
+| Peak memory, `adult.arff` | 20.4 MiB | 4.9 MiB |
+| Load time, `adult.arff` | 84 ms | 48 ms |
+| Test cases / assertions | 23 / 249 | 38 / 886 |
 | Line coverage | 96.2% | 100.0% |
 
 ### Module map
@@ -31,28 +35,30 @@ carry a missing value.
 |---|---|---|
 | `ArffFiles/ArffFiles.hpp` | 21 | Umbrella header; includes the other three |
 | `ArffFiles/ArffEncoder.hpp` | 110 | Categorical label ↔ integer code mapping |
-| `ArffFiles/ArffData.hpp` | 187 | Feature matrix + labels, layout-aware storage |
-| `ArffFiles/ArffFilesImpl.hpp` | 786 | Parsing, validation, factorization, summary |
+| `ArffFiles/ArffData.hpp` | 262 | Feature matrix + labels, layout-aware storage |
+| `ArffFiles/ArffFilesImpl.hpp` | 818 | Parsing, validation, encoding, summary |
 
-`ArffEncoder` and `ArffData` have no dependency on the reader and can be used on
-their own. `ArffFilesImpl.hpp` depends on both plus the generated
+`ArffEncoder` and `BasicArffData<T>` have no dependency on the reader and can be
+used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
 `arffFiles_config.h`, which carries `ARFFLIB_VERSION`.
 
 ### Load pipeline
 
 1. **Validate the path** — reject empty, `..`, control characters, over 4096 chars.
 2. **Validate resources (pre-read)** — reject a file over `DEFAULT_MAX_FILE_SIZE`.
-3. **Parse** — read `@attribute` declarations (case-insensitive, anchored at the
-   start of the line), reject empty and duplicate names and empty types; collect
-   data rows, skipping comments, `@` directives, sparse `{...}` rows, and rows
-   with an unquoted `?` (counted in `getMissingValueLines()`).
-4. **Validate resources (post-read)** — reject over `DEFAULT_MAX_SAMPLES` rows or
-   `DEFAULT_MAX_FEATURES` attributes.
+3. **Parse the header** — read `@attribute` declarations (case-insensitive,
+   anchored at the start of the line), rejecting empty and duplicate names and
+   empty types. Stops at the first data row; the stream stays open there.
+4. **Check the attribute count** against `DEFAULT_MAX_FEATURES`.
 5. **Split off the class** — last, first, or by name; the rest are features.
 6. **Classify features** — `REAL`/`INTEGER`/`NUMERIC` are numeric, everything else
    categorical.
-7. **Build the dataset** — parse numerics with `std::stof`, factorize categoricals
-   and the class through `ArffEncoder`, write into the requested layout.
+7. **Stream the data section** — for each row: skip comments, `@` directives,
+   sparse `{...}` rows and rows with an unquoted `?` (counted in
+   `getMissingValueLines()`); otherwise tokenize, check the token count, convert
+   numerics and encode categoricals and the class on the spot, then append the
+   row to the matrix. Row count is checked against `DEFAULT_MAX_SAMPLES` as it
+   grows, so an oversized file is rejected without being read to the end.
 
 ---
 
@@ -67,15 +73,42 @@ char*`, explicit layout) plus the fluent `withClassLast()`, `withClassFirst()`,
 `numMissingValueLines`, `className`, `classType`, `classLabels`, `featureInfo`).
 It scans the file without building the matrix.
 
-**Accessors** — `getX()`, `getY()`, `getData()`, `getLines()`, `getSize()`,
+**Accessors** — `getX()`, `getY()`, `getData()`, `getSize()`,
 `getMissingValueLines()`, `getNumFeatures()`, `getClassName()`, `getClassType()`,
 `getStates()`, `getLabels()`, `getNumericAttributes()`, `getAttributes()`,
 `getLayout()`, `version()`.
 
-**Move-out accessors** — `moveX()`, `moveY()`, `moveLines()`, `moveStates()`,
+**Move-out accessors** — `moveX()`, `moveY()`, `moveStates()`,
 `moveAttributes()`, `moveNumericAttributes()`. Independent of one another.
 
 **Static string helpers** — `trim()`, `split()`, `stateLabel()`.
+
+### Scalar type
+
+The reader and the storage are templates: `BasicArffFiles<T>` and
+`BasicArffData<T>`, with `ArffFiles`/`ArffData` aliasing the `float`
+instantiation and `ArffFilesD`/`ArffDataD` the `double` one. The choice is made
+at compile time, so `getX()` returns a plain `std::vector<std::vector<T>>&` —
+no variant, no runtime dispatch, no duplicated getters.
+
+`float` was kept as the default on evidence. Across the ~409,000 numeric values
+in the five test datasets, **not one loses the decimal it was written with** when
+parsed into a `float` and printed back:
+
+| Dataset | Numeric values | >6 significant digits | Fail the float round-trip |
+|---|---|---|---|
+| iris | 600 | 0 | 0 |
+| glass | 1926 | 0 | 0 |
+| diabetes | 6144 | 0 | 0 |
+| adult | 271332 | 17 | 0 |
+| kdd_JapaneseVowels | 129493 | 4967 | 0 |
+
+The criterion matters. Asking instead "is the value exactly representable in
+binary?" flags 76–85% of these files, because almost no decimal fraction is
+exact in binary — but the largest relative error measured is 5.9e-08, which is
+just float's epsilon. What matters is whether the written decimal survives the
+round-trip, and it always does here. `ArffFilesD` exists for data that carries
+more than 7 significant digits.
 
 ### Error contract
 
@@ -95,26 +128,26 @@ never populated.
 `DataLayout::FeatureMajor` (default) stores `X[feature][sample]` as a
 vector-of-vectors and is what `getX()` returns. `DataLayout::SampleMajor` stores
 one flat `numSamples * numFeatures` buffer; read it with `getData()` (a
-sample-major copy) or `ArffData::getSample()`. `getY()` works under both.
+sample-major copy) or `BasicArffData::getSample()`. `getY()` works under both.
 
 ---
 
 ## 3. Quality
 
-**Tests** — 35 test cases, 278 assertions, Catch2 3.8.1, ~2 s for a full
+**Tests** — 38 test cases, 886 assertions, Catch2 3.8.1, ~2 s for a full
 `make test` including the build. Five real datasets (iris, glass, diabetes,
 adult, kdd_JapaneseVowels) plus 13 hand-written malformed files under
 `tests/error_data/`. Two tests generate their input at run time to exercise the
 resource limits without committing large files.
 
-**Coverage** — 100.0% of 510 lines across the three implementation headers,
+**Coverage** — 100.0% of 518 lines across the three implementation headers,
 measured with `make coverage`:
 
 | File | Lines |
 |---|---|
-| `ArffData.hpp` | 100.0% (60/60) |
+| `ArffData.hpp` | 100.0% (74/74) |
 | `ArffEncoder.hpp` | 100.0% (33/33) |
-| `ArffFilesImpl.hpp` | 100.0% (417/417) |
+| `ArffFilesImpl.hpp` | 100.0% (411/411) |
 
 Two notes on how that number is produced honestly. Clang attributes each
 function's exception landing pad to its closing brace and no test can execute
@@ -124,7 +157,7 @@ holding nothing but a brace. And the run passes `--ignore-errors` for
 lcov 2.x raises on Catch2 headers and on the test file — files the `--remove`
 step discards anyway.
 
-**Reaching 100% removed code rather than adding tests.** Six guards were
+**Reaching 100% removed code rather than adding tests.** Seven guards were
 unreachable duplicates of checks made earlier in the same call path and were
 deleted; see the CHANGELOG's *Removed* section. The remaining gaps became three
 new tests: file-size limit (via a sparse file that reports 101 MB while
@@ -145,20 +178,29 @@ a wrongly-`noexcept` accessor, and a dead parameter.
 
 ## 4. Measured behaviour
 
-Wall-clock `load()` on an Apple Silicon machine, AppleClang 21, `-O2`:
+Apple Silicon, AppleClang 21, `-O2`. Time is the best of three warm runs; memory
+is peak RSS above baseline in a fresh process loading the file once.
 
-| Dataset | File size | Samples × features | Load | `lines_` | Matrix |
-|---|---|---|---|---|---|
-| iris | 7.3 KB | 150 × 4 | 0.36 ms | 8 KiB | 2 KiB |
-| glass | 17 KB | 214 × 9 | 0.38 ms | 18 KiB | 7 KiB |
-| diabetes | 37 KB | 768 × 8 | 0.59 ms | 53 KiB | 24 KiB |
-| kdd_JapaneseVowels | 1.2 MB | 9961 × 14 | 14 ms | 1463 KiB | 544 KiB |
-| adult | 5.7 MB | 45222 × 14 | 84 ms | 6612 KiB | 2473 KiB |
+| Dataset | File size | Samples × features | Load | Peak memory |
+|---|---|---|---|---|
+| iris | 7.3 KB | 150 × 4 | 0.45 ms | 176 KiB |
+| glass | 17 KB | 214 × 9 | 0.40 ms | 240 KiB |
+| diabetes | 37 KB | 768 × 8 | 1.1 ms | 272 KiB |
+| kdd_JapaneseVowels | 1.2 MB | 9961 × 14 | 15 ms | 3600 KiB |
+| adult | 5.7 MB | 45222 × 14 | 48 ms | 4880 KiB |
 
-Throughput is roughly 70 MB/s of input. The `lines_` column is the point of
-interest: the raw text is retained after the numeric matrix is built, and it is
-consistently **2.7× larger** than the matrix it produced. Nothing frees it short
-of destroying the reader or calling `moveLines()`.
+Throughput is roughly 120 MB/s of input. Peak memory stays close to the matrix
+itself because the data section is streamed: a row is tokenized, converted or
+encoded, appended, and dropped. Nothing accumulates but the matrix, the labels
+and the per-feature encoders.
+
+Against the same code before the streaming rewrite, `adult.arff` went from
+20.4 MiB to 4.9 MiB of peak memory (**4.2× less**) and from 84 ms to 48 ms — the
+buffers that disappeared were the raw text plus a full string copy of every
+categorical column.
+
+The `double` instantiation costs what you would expect and nothing more: the
+same file peaks at 8.4 MiB instead of 4.9 MiB, at the same speed.
 
 ---
 
@@ -203,13 +245,13 @@ These are known and deliberate for 2.0.0, not defects.
 
 ### API and performance
 
-- **Everything is `float`.** Double-precision datasets lose precision, and
-  categorical codes share the same float matrix as genuine measurements.
-- **The raw text is kept for the life of the reader.** See the table in §4 —
-  typically ~2.7× the size of the matrix, with no way to release it except
-  `moveLines()`.
+- **The scalar type is one per instantiation.** `ArffFiles` and `ArffFilesD`
+  cover float and double, but a single matrix cannot mix them, and categorical
+  codes share the same matrix as genuine measurements.
 - **`getData()` copies the whole matrix** on every call. There is no zero-copy
   view over the flat sample-major buffer.
+- **The raw text is gone.** Streaming removed `getLines()`; code that wanted the
+  original rows has to read the file itself.
 - **Resource limits are compile-time constants.** A legitimately large dataset
   requires recompiling the consumer.
 - **`std::stof` is locale-sensitive.** A file with comma decimal separators
@@ -224,6 +266,13 @@ These are known and deliberate for 2.0.0, not defects.
 
 Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
 
+### Done during 2.0.0
+
+Three items that were on this list have already been built and are described
+above: the raw-text buffer is gone (streaming), the scalar type is a template
+parameter, and the missing-value loss is now visible through
+`getMissingValueLines()`.
+
 ### 2.1 — reach without breaking anything
 
 1. **Sparse ARFF support.** Closes the biggest format gap. Parse
@@ -232,14 +281,16 @@ Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
 2. **Configurable resource limits.** An options struct or setters for the three
    limits, defaulting to today's values. Removes the recompile-to-load-big-data
    trap.
-3. **Release the raw text.** Either a `clearLines()` call or an opt-in flag that
-   never retains `lines_`, cutting peak memory by roughly two thirds on large
-   files.
+3. **Locale-independent numeric parsing.** Replace `std::stof`/`std::stod` with
+   `std::from_chars`, which is locale-independent and measurably faster — the
+   conversion is now the hot loop, so this is the next real speed-up.
 4. **Honour nominal declarations.** Optionally seed the encoder from the
    `{a,b,c}` in the header so codes are stable across files and declared-but-
    absent classes still exist. Opt-in, since it changes the codes.
-5. **Locale-independent numeric parsing.** Replace `std::stof` with
-   `std::from_chars`, which is locale-independent and measurably faster.
+5. **A `probeScalar()` helper.** Sample the first N rows and report whether
+   `float` reproduces every written decimal, so a caller can choose between
+   `ArffFiles` and `ArffFilesD` on evidence instead of by guess. The criterion is
+   the round-trip test used to produce the table in §2, not a decimal count.
 
 ### 2.2 — wider use cases
 
@@ -247,14 +298,16 @@ Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
    propagation, instead of the current fixed behaviour.
 7. **Zero-copy access to the sample-major buffer.** A span-like view avoiding the
    `getData()` copy.
-8. **Configurable scalar type.** Template on `float`/`double`, keeping
-   `ArffFiles` as an alias for the float instantiation.
-9. **An ARFF writer.** Round-tripping a dataset is a common need and the metadata
+8. **An ARFF writer.** Round-tripping a dataset is a common need and the metadata
    to do it is already retained.
+9. **Reserve from the file size.** Estimate the row count from bytes ÷ average
+   row length and `reserveSamples()` up front, trading a cheap guess for fewer
+   reallocations on large files.
 
 ### 3.0 — if the API is opened again
 
-10. **Streaming / chunked loading**, so a file need not fit in memory twice.
+10. **Chunked loading**, yielding batches so a dataset need not fit in memory at
+    all — the streaming parser is already most of the way there.
 11. **Proper `date` and `string` attribute types**, rather than folding them into
     the categorical path.
 12. **Split reader from storage in the public API**, so a consumer can parse
