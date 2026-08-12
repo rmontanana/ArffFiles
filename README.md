@@ -44,9 +44,51 @@ your include path, then:
 #include "ArffFiles/ArffFiles.hpp"
 ```
 
-> **Upgrading from 1.x:** v2.0.0 is a breaking change. The include path is now
-> `ArffFiles/ArffFiles.hpp` (was `ArffFiles.hpp`) and all types live in the
-> `ArffFiles` namespace, so the reader is `ArffFiles::ArffFiles`.
+## Migrating from 1.x
+
+v2.0.0 is a breaking change, but a small one for most callers: the include path
+and the namespace move, and everything else keeps working.
+
+```cpp
+// 1.x
+#include "ArffFiles.hpp"
+
+ArffFiles arff;
+arff.load("data.arff", true);
+auto& X = arff.getX();          // X[feature][sample]
+auto& y = arff.getY();
+
+// 2.0
+#include "ArffFiles/ArffFiles.hpp"
+
+ArffFiles::ArffFiles arff;
+arff.load("data.arff");         // classLast still defaults to true
+auto& X = arff.getX();          // unchanged: X[feature][sample]
+auto& y = arff.getY();
+```
+
+Checklist:
+
+1. **Include path** — `"ArffFiles.hpp"` becomes `"ArffFiles/ArffFiles.hpp"`.
+2. **Namespace** — every type is in `ArffFiles`; the reader is
+   `ArffFiles::ArffFiles`. A `using Arff = ArffFiles::ArffFiles;` alias keeps the
+   rest of your code untouched.
+3. **Nothing else has to change.** The default layout is still feature-major, so
+   `getX()`, `getY()`, `getLabels()`, `getStates()` and the rest return exactly
+   what they did in 1.x, with the same values in the same order.
+
+Worth knowing, though nothing forces you to act on it:
+
+- `load()` now returns `*this`, so calls can be chained, and there are fluent
+  aliases: `withClassLast()`, `withClassFirst()`, `withClassNamed()`.
+- Passing a string literal as the class name works without a cast now — there is
+  a `const char*` overload, so it no longer binds to the `bool classLast`
+  parameter.
+- `summary()` reads a file's shape without loading it.
+- If you opt into `DataLayout::SampleMajor`, `getX()` throws `std::logic_error`
+  by design; use `getData()`.
+- `getMissingValueLines()` reports how many rows were dropped for holding a `?` —
+  a silent loss in 1.x.
 
 ## Quick Start
 
