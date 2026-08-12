@@ -58,8 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- `TECHNICAL_REPORT.md`, which described version 1.1.0 and no longer matches the
-  code.
+- The old `TECHNICAL_REPORT.md`, which described version 1.1.0; rewritten from
+  scratch for 2.0.0 with the current architecture, measured figures, known
+  limitations and a roadmap.
 - Unreachable validation code: the duplicated "No attributes found in file" and
   "Class attribute name cannot be empty" checks in `load()` (both already
   enforced by `loadCommon()`), the negative-label-index and
