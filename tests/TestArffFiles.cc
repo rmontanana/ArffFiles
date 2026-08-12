@@ -6,6 +6,7 @@
 #include <iostream>
 #include <fstream>
 #include <filesystem>
+#include <clocale>
 
 // The reader now lives in namespace ArffFiles; alias it for concise test code.
 using Arff = ArffFiles::ArffFiles;
@@ -526,19 +527,21 @@ TEST_CASE("Empty attribute name is rejected", "[ArffFiles][Error]")
     }
 }
 
-TEST_CASE("Sparse-format lines are skipped", "[ArffFiles][Sparse]")
+TEST_CASE("A sparse row counts as a sample", "[ArffFiles][Sparse]")
 {
+    // The fixture mixes one '{ 0 1.0, 1 A }' row with two dense ones.
     SECTION("load")
     {
         Arff arff;
         arff.load(Paths::error_datasets("sparse_line"));
-        REQUIRE(arff.getSize() == 2);          // the '{ ... }' line is ignored
+        REQUIRE(arff.getSize() == 3);
         REQUIRE(arff.getClassName() == "class");
+        REQUIRE(arff.getX()[0] == std::vector<float>{ 1.0f, 1.0f, 2.0f });
     }
-    SECTION("summary")
+    SECTION("summary agrees")
     {
         auto summary = Arff::summary(Paths::error_datasets("sparse_line"));
-        REQUIRE(summary.numSamples == 2);
+        REQUIRE(summary.numSamples == 3);
     }
 }
 
@@ -841,5 +844,327 @@ TEST_CASE("ArffData can be filled row by row", "[ArffFiles][Data]")
         REQUIRE(flat.getNumSamples() == 2);
         REQUIRE(flat.getSample(1) == std::vector<float>{ 3.0f, 4.0f });
         REQUIRE(flat.getLabel(1) == 8);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sparse ARFF rows.
+// ---------------------------------------------------------------------------
+
+namespace {
+    std::filesystem::path writeTemp(const std::string& name, const std::string& content)
+    {
+        std::filesystem::path tmp = std::filesystem::temp_directory_path() / name;
+        std::ofstream out(tmp);
+        out << content;
+        return tmp;
+    }
+}
+
+TEST_CASE("Sparse rows expand against their defaults", "[ArffFiles][Sparse]")
+{
+    // Three numeric features and a nominal class. Omitted numeric entries are
+    // zero; an omitted nominal entry is the first declared value ('a').
+    auto tmp = writeTemp("arff_sparse.arff",
+        "@relation s\n"
+        "@attribute f1 real\n"
+        "@attribute f2 real\n"
+        "@attribute f3 real\n"
+        "@attribute class {a,b}\n"
+        "@data\n"
+        "{0 5.0, 3 b}\n"
+        "{1 7.5}\n"
+        "{}\n"
+        "1.0,2.0,3.0,b\n");
+
+    Arff arff;
+    arff.load(tmp.string());
+    REQUIRE(arff.getSize() == 4);
+
+    auto X = arff.getData();               // sample-major copy
+    REQUIRE(X[0] == std::vector<float>{ 5.0f, 0.0f, 0.0f });
+    REQUIRE(X[1] == std::vector<float>{ 0.0f, 7.5f, 0.0f });
+    REQUIRE(X[2] == std::vector<float>{ 0.0f, 0.0f, 0.0f });
+    REQUIRE(X[3] == std::vector<float>{ 1.0f, 2.0f, 3.0f });
+
+    // Row 0 says class 'b', rows 1 and 2 fall back to the declared first value
+    REQUIRE(arff.getLabels()[arff.getY()[0]] == "b");
+    REQUIRE(arff.getLabels()[arff.getY()[1]] == "a");
+    REQUIRE(arff.getLabels()[arff.getY()[2]] == "a");
+    REQUIRE(arff.getY()[3] == arff.getY()[0]);
+
+    SECTION("summary counts them too")
+    {
+        auto summary = Arff::summary(tmp.string());
+        REQUIRE(summary.numSamples == 4);
+        REQUIRE(summary.numClasses == 2);
+    }
+    std::filesystem::remove(tmp);
+}
+
+TEST_CASE("Sparse rows with a missing value are skipped and counted", "[ArffFiles][Sparse]")
+{
+    auto tmp = writeTemp("arff_sparse_missing.arff",
+        "@relation s\n@attribute f1 real\n@attribute class {a,b}\n@data\n"
+        "{0 1.0}\n{0 ?}\n2.0,b\n");
+    Arff arff;
+    arff.load(tmp.string());
+    REQUIRE(arff.getSize() == 2);
+    REQUIRE(arff.getMissingValueLines() == 1);
+    std::filesystem::remove(tmp);
+}
+
+TEST_CASE("Malformed sparse rows are rejected", "[ArffFiles][Sparse][Error]")
+{
+    const std::string header =
+        "@relation s\n@attribute f1 real\n@attribute class {a,b}\n@data\n";
+
+    SECTION("entry without a value")
+    {
+        auto tmp = writeTemp("arff_sparse_bad1.arff", header + "{0}\n");
+        Arff arff;
+        REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+            Catch::Matchers::ContainsSubstring("Malformed sparse entry"));
+        std::filesystem::remove(tmp);
+    }
+    SECTION("index that is not a number")
+    {
+        auto tmp = writeTemp("arff_sparse_bad2.arff", header + "{x 1.0}\n");
+        Arff arff;
+        REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+            Catch::Matchers::ContainsSubstring("Malformed sparse index"));
+        std::filesystem::remove(tmp);
+    }
+    SECTION("index past the last attribute")
+    {
+        auto tmp = writeTemp("arff_sparse_bad3.arff", header + "{7 1.0}\n");
+        Arff arff;
+        REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+            Catch::Matchers::ContainsSubstring("is out of range"));
+        std::filesystem::remove(tmp);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Nominal declarations.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("parseNominalValues reads a declaration", "[ArffFiles][Nominal]")
+{
+    REQUIRE(Arff::parseNominalValues("{a,b,c}") == std::vector<std::string>{ "a", "b", "c" });
+    REQUIRE(Arff::parseNominalValues("{ 'build wind float', containers }") ==
+        std::vector<std::string>{ "build wind float", "containers" });
+    REQUIRE(Arff::parseNominalValues("REAL").empty());
+    REQUIRE(Arff::parseNominalValues("").empty());
+    REQUIRE(Arff::parseNominalValues("{}").empty());
+}
+
+TEST_CASE("Declared states fix the codes", "[ArffFiles][Nominal]")
+{
+    // 'zeta' appears first in the data but is declared second.
+    auto tmp = writeTemp("arff_declared.arff",
+        "@relation d\n@attribute f1 real\n@attribute class {alpha,zeta,never}\n@data\n"
+        "1.0,zeta\n2.0,alpha\n");
+
+    SECTION("off by default: first-appearance order, 1.x behaviour")
+    {
+        Arff arff;
+        arff.load(tmp.string());
+        REQUIRE(arff.usesDeclaredStates() == false);
+        REQUIRE(arff.getLabels() == std::vector<std::string>{ "zeta", "alpha" });
+        REQUIRE(arff.getY() == std::vector<int>{ 0, 1 });
+    }
+    SECTION("on: declaration order, and a declared-but-unused value survives")
+    {
+        Arff arff;
+        arff.setUseDeclaredStates().load(tmp.string());
+        REQUIRE(arff.usesDeclaredStates() == true);
+        REQUIRE(arff.getLabels() == std::vector<std::string>{ "alpha", "zeta", "never" });
+        REQUIRE(arff.getY() == std::vector<int>{ 1, 0 });
+    }
+    SECTION("categorical features are seeded as well")
+    {
+        auto features = writeTemp("arff_declared_feat.arff",
+            "@relation d\n@attribute colour {red,green,blue}\n@attribute class {a}\n@data\n"
+            "blue,a\ngreen,a\n");
+        Arff arff;
+        arff.setUseDeclaredStates(true).load(features.string());
+        REQUIRE(arff.getStates().at("colour") ==
+            std::vector<std::string>{ "red", "green", "blue" });
+        REQUIRE(arff.getX()[0] == std::vector<float>{ 2.0f, 1.0f });
+        std::filesystem::remove(features);
+    }
+    std::filesystem::remove(tmp);
+}
+
+// ---------------------------------------------------------------------------
+// Configurable resource limits.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Resource limits are configurable", "[ArffFiles][Limits]")
+{
+    Arff arff;
+    REQUIRE(arff.getLimits().maxSamples == Arff::DEFAULT_MAX_SAMPLES);
+    REQUIRE(arff.getLimits().maxFeatures == Arff::DEFAULT_MAX_FEATURES);
+    REQUIRE(arff.getLimits().maxFileSize == Arff::DEFAULT_MAX_FILE_SIZE);
+
+    SECTION("a lowered sample limit rejects iris")
+    {
+        ArffFiles::ResourceLimits limits;
+        limits.maxSamples = 10;
+        arff.setLimits(limits);
+        REQUIRE_THROWS_WITH(arff.load(Paths::datasets("iris")),
+            Catch::Matchers::ContainsSubstring("Number of samples") &&
+            Catch::Matchers::ContainsSubstring("exceeds maximum allowed"));
+    }
+    SECTION("a lowered feature limit rejects iris")
+    {
+        ArffFiles::ResourceLimits limits;
+        limits.maxFeatures = 2;
+        arff.setLimits(limits);
+        REQUIRE_THROWS_WITH(arff.load(Paths::datasets("iris")),
+            Catch::Matchers::ContainsSubstring("Number of features"));
+    }
+    SECTION("a lowered file-size limit rejects iris")
+    {
+        ArffFiles::ResourceLimits limits;
+        limits.maxFileSize = 128;
+        arff.setLimits(limits);
+        REQUIRE_THROWS_WITH(arff.load(Paths::datasets("iris")),
+            Catch::Matchers::ContainsSubstring("File size"));
+    }
+    SECTION("a raised limit lets a big header through")
+    {
+        auto tmp = writeTemp("arff_many_features.arff", "");
+        {
+            std::ofstream out(tmp);
+            out << "@relation big\n";
+            for (int i = 0; i <= 10000; ++i) out << "@attribute a" << i << " real\n";
+            out << "@attribute class {a}\n@data\n";
+            for (int i = 0; i <= 10000; ++i) out << "0,";
+            out << "a\n";
+        }
+        ArffFiles::ResourceLimits limits;
+        limits.maxFeatures = 20000;
+        arff.setLimits(limits).load(tmp.string());
+        REQUIRE(arff.getNumFeatures() == 10001);
+        REQUIRE(arff.getSize() == 1);
+        std::filesystem::remove(tmp);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Locale-independent numeric parsing and the scalar probe.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Numeric parsing ignores the process locale", "[ArffFiles][Numeric]")
+{
+    auto tmp = writeTemp("arff_locale.arff",
+        "@relation l\n@attribute f1 real\n@attribute class {a}\n@data\n3.5,a\n");
+
+    // A locale whose decimal separator is a comma must not change the result.
+    // Skipped where the platform does not ship the locale.
+    std::string previous = std::setlocale(LC_ALL, nullptr);
+    if (std::setlocale(LC_ALL, "es_ES.UTF-8") != nullptr) {
+        Arff arff;
+        arff.load(tmp.string());
+        REQUIRE(arff.getX()[0][0] == 3.5f);
+        std::setlocale(LC_ALL, previous.c_str());
+    }
+    Arff plain;
+    plain.load(tmp.string());
+    REQUIRE(plain.getX()[0][0] == 3.5f);
+    std::filesystem::remove(tmp);
+}
+
+TEST_CASE("Trailing garbage is not a number", "[ArffFiles][Numeric][Error]")
+{
+    auto tmp = writeTemp("arff_garbage.arff",
+        "@relation g\n@attribute f1 real\n@attribute class {a}\n@data\n1.2abc,a\n");
+    Arff arff;
+    REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+        Catch::Matchers::ContainsSubstring("Invalid numeric value '1.2abc'"));
+    std::filesystem::remove(tmp);
+}
+
+TEST_CASE("probeScalar reports the precision a file needs", "[ArffFiles][Scalar]")
+{
+    using ArffFiles::Scalar;
+
+    SECTION("the shipped datasets all fit in float")
+    {
+        REQUIRE(Arff::probeScalar(Paths::datasets("iris")) == Scalar::Float);
+        REQUIRE(Arff::probeScalar(Paths::datasets("glass")) == Scalar::Float);
+        REQUIRE(Arff::probeScalar(Paths::datasets("diabetes")) == Scalar::Float);
+        REQUIRE(Arff::probeScalar(Paths::datasets("adult")) == Scalar::Float);
+        REQUIRE(Arff::probeScalar(Paths::datasets("kdd_JapaneseVowels")) == Scalar::Float);
+    }
+    SECTION("a 17-digit value needs double")
+    {
+        auto tmp = writeTemp("arff_probe_double.arff",
+            "@relation p\n@attribute f1 real\n@attribute class {a}\n@data\n"
+            "1.0,a\n0.12345678901234567,a\n");
+        REQUIRE(Arff::probeScalar(tmp.string()) == Scalar::Double);
+        std::filesystem::remove(tmp);
+    }
+    SECTION("the row budget bounds the scan")
+    {
+        auto tmp = writeTemp("arff_probe_budget.arff",
+            "@relation p\n@attribute f1 real\n@attribute class {a}\n@data\n"
+            "1.0,a\n0.12345678901234567,a\n");
+        // Only the first row is examined, so the offending value is never seen
+        REQUIRE(Arff::probeScalar(tmp.string(), 1) == Scalar::Float);
+        std::filesystem::remove(tmp);
+    }
+    SECTION("errors match the rest of the API")
+    {
+        REQUIRE_THROWS_WITH(Arff::probeScalar(""), "File name cannot be empty");
+        REQUIRE_THROWS_WITH(Arff::probeScalar("nonexistent.arff"),
+            Catch::Matchers::ContainsSubstring("Unable to open file"));
+    }
+}
+
+TEST_CASE("Parsing edge cases in the probe and the sparse reader", "[ArffFiles][Sparse][Scalar]")
+{
+    using ArffFiles::Scalar;
+
+    SECTION("scientific notation counts digits up to the exponent")
+    {
+        // 3 significant digits plus an exponent: comfortably inside float
+        auto tmp = writeTemp("arff_sci.arff",
+            "@relation s\n@attribute f1 real\n@attribute class {a}\n@data\n1.25e10,a\n");
+        REQUIRE(Arff::probeScalar(tmp.string()) == Scalar::Float);
+        Arff arff;
+        arff.load(tmp.string());
+        REQUIRE(arff.getX()[0][0] == 1.25e10f);
+        std::filesystem::remove(tmp);
+    }
+    SECTION("a long unparseable token does not confuse the probe")
+    {
+        // 8 "digits" but not a number: the probe must not call it Double
+        auto tmp = writeTemp("arff_notnum.arff",
+            "@relation s\n@attribute f1 real\n@attribute class {a}\n@data\n12345678x,a\n");
+        REQUIRE(Arff::probeScalar(tmp.string()) == Scalar::Float);
+        std::filesystem::remove(tmp);
+    }
+    SECTION("empty entries in a sparse row are ignored")
+    {
+        auto tmp = writeTemp("arff_sparse_comma.arff",
+            "@relation s\n@attribute f1 real\n@attribute class {a,b}\n@data\n{0 4.5,,1 b}\n");
+        Arff arff;
+        arff.load(tmp.string());
+        REQUIRE(arff.getSize() == 1);
+        REQUIRE(arff.getX()[0][0] == 4.5f);
+        REQUIRE(arff.getLabels()[arff.getY()[0]] == "b");
+        std::filesystem::remove(tmp);
+    }
+    SECTION("a partly numeric sparse index is rejected")
+    {
+        auto tmp = writeTemp("arff_sparse_idx.arff",
+            "@relation s\n@attribute f1 real\n@attribute class {a,b}\n@data\n{0x 4.5}\n");
+        Arff arff;
+        REQUIRE_THROWS_WITH(arff.load(tmp.string()),
+            Catch::Matchers::ContainsSubstring("Malformed sparse index '0x'"));
+        std::filesystem::remove(tmp);
     }
 }

@@ -172,6 +172,74 @@ with. Reach for `ArffFilesD` when your data carries more than 7 significant
 digits, at the cost of doubling the matrix. The choice is made at compile time,
 so no runtime dispatch and no variant leaks into the API.
 
+If you would rather decide from the data than by guessing, `probeScalar()` reads
+the header and samples the first rows (1000 by default) and tells you which one
+the file needs:
+
+```cpp
+using ArffFiles::Scalar;
+
+if (ArffFiles::ArffFiles::probeScalar("dataset.arff") == Scalar::Float) {
+    ArffFiles::ArffFiles arff;
+    arff.load("dataset.arff");
+} else {
+    ArffFiles::ArffFilesD arff;
+    arff.load("dataset.arff");
+}
+```
+
+It answers the only question that matters — does a `float` reproduce the decimal
+the file actually wrote? — rather than counting decimal places. Values with 6 or
+fewer significant digits always round-trip, so most files are settled without a
+single conversion.
+
+Numeric parsing goes through `std::from_chars` where the standard library
+provides it, so it is independent of the process locale: a file written with dot
+decimals reads the same under `es_ES.UTF-8` as under `C`.
+
+### Sparse Data
+
+Sparse rows are read as ordinary samples:
+
+```
+@data
+{0 5.0, 3 b}
+{1 7.5}
+{}
+```
+
+An entry is `<index> <value>`, indices addressing the attributes as declared with
+the class included. Omitted entries take the ARFF default: zero for a numeric
+attribute, the first declared value for a nominal one. Dense and sparse rows can
+be mixed in the same file, and `summary()` counts both.
+
+### Categorical Codes
+
+By default a categorical attribute's codes follow the order values appear in the
+data, which is what 1.x did. Seed them from the `{a,b,c}` declaration instead
+when you need codes that are stable across files sharing a header:
+
+```cpp
+arff.setUseDeclaredStates().load("dataset.arff");
+```
+
+With that on, `getStates()` also lists values that are declared but never used.
+
+### Resource Limits
+
+`load()` refuses files above 100 MB, beyond 1,000,000 samples or beyond 10,000
+attributes. Adjust the ceilings per reader:
+
+```cpp
+ArffFiles::ResourceLimits limits;
+limits.maxSamples = 5000000;        // a legitimately large dataset
+limits.maxFileSize = 512 * 1024;    // or tighten up for untrusted input
+arff.setLimits(limits).load("dataset.arff");
+```
+
+Rows are counted as they stream, so an oversized file is rejected without being
+read to the end.
+
 ### Memory
 
 The file is streamed: each row is tokenized, converted or encoded, and appended
@@ -267,8 +335,11 @@ int main() {
 - ✅ Comments (lines starting with `%`)
 - ✅ Missing values (lines with `?` are skipped and counted, see
   `getMissingValueLines()`)
+- ✅ Sparse rows (`{0 5.0, 3 b}`), mixable with dense ones
+- ✅ Nominal declarations honoured on request (`setUseDeclaredStates()`)
 - ✅ Flexible class attribute positioning
 - ✅ Case-insensitive keywords (`@attribute`, `@ATTRIBUTE`, `@Attribute`)
+- ✅ Locale-independent numeric parsing
 
 ## Error Handling
 

@@ -33,6 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choice is made at compile time, so nothing is dispatched at runtime.
 - `BasicArffData::initialize(numFeatures, layout)`, `appendSample()` and
   `reserveSamples()` for filling the matrix row by row.
+- Sparse ARFF rows (`{0 5.0, 3 b}`) are read as ordinary samples, mixable with
+  dense rows in the same file. Omitted entries take the value the ARFF
+  specification prescribes: zero for a numeric attribute, the first declared
+  value for a nominal one. `summary()` counts them too.
+- Configurable resource limits: `ResourceLimits` plus `setLimits()`/`getLimits()`
+  replace the hard-coded ceilings, which stay as the defaults. Loading a
+  legitimately large dataset no longer means recompiling.
+- `setUseDeclaredStates()` seeds a categorical attribute's codes from its
+  `{a,b,c}` declaration rather than from the order values appear in, so codes are
+  stable across files sharing a header and a declared-but-unused value still
+  shows up in `getStates()`. Off by default, since it changes the codes.
+- `probeScalar(file, maxRows = 1000)` reports whether a file needs `float` or
+  `double`, sampling the first rows. It tests the only thing that matters —
+  whether a float reproduces the decimal the file wrote — instead of counting
+  decimal places, and never decides anything on its own.
+- `parseNominalValues()`, a public static helper returning the values listed in a
+  `{a,b,c}` declaration.
 
 ### Changed (breaking)
 
@@ -59,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The header parser stops at the first data row, matching what `summary()`
   already did. An `@attribute` declared *after* the data starts is no longer
   picked up.
+- Numeric values are converted with `std::from_chars` where the standard library
+  provides it, falling back to a classic-locale stream where it does not. Parsing
+  no longer depends on the process locale, and trailing garbage is rejected:
+  `1.2abc` used to load as `1.2`, and is now an "Invalid numeric value" error.
 
 ### Fixed
 

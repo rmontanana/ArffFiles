@@ -1,6 +1,6 @@
 # ArffFiles 2.0.0 — Technical Report
 
-**Scope**: state of the `release/2.0.0` branch as of 2026-08-12
+**Scope**: state of the `release/2.0.0` branch as of 2026-08-13
 **Library**: header-only C++17 ARFF reader
 **Status**: feature complete, tests green, package builds and is consumable
 
@@ -10,23 +10,29 @@
 
 Version 2.0.0 splits the single 822-line `ArffFiles.hpp` of the 1.x series into
 four headers under `include/ArffFiles/`, puts every public type in an
-`ArffFiles` namespace, makes the in-memory layout of the feature matrix
-selectable, makes its scalar type a template parameter, and streams the file
-into the matrix instead of buffering its text. The parsing *results* are the
-same as 1.2.x: the same feature matrix, the same integer labels, categoricals
-factorized in order of first appearance, rows with a missing value dropped.
+`ArffFiles` namespace, makes the in-memory layout and the scalar type of the
+feature matrix selectable, streams the file into the matrix instead of buffering
+its text, and closes the format gaps that were left open: sparse rows, nominal
+declarations and locale-dependent number parsing.
+
+Defaults are unchanged from 1.2.x, so a file that loaded then loads the same way
+now: the same feature matrix, the same integer labels, categoricals factorized in
+order of first appearance, rows with a missing value dropped.
 
 | | 1.2.2 | 2.0.0 |
 |---|---|---|
-| Headers | 1 file, 822 lines | 4 files, 1211 lines |
+| Headers | 1 file, 822 lines | 4 files, 1594 lines |
 | Namespace | none | `ArffFiles` |
 | Include | `"ArffFiles.hpp"` | `"ArffFiles/ArffFiles.hpp"` |
 | Feature matrix layout | feature-major only | feature-major or sample-major |
 | Matrix scalar | `float` | `float` or `double`, chosen at compile time |
 | Parsing | whole file buffered as text | streamed row by row |
+| Sparse rows | skipped silently | read as samples |
+| Numeric conversion | `std::stof`, locale-dependent | `std::from_chars`, locale-independent |
+| Resource limits | compile-time constants | configurable per reader |
 | Peak memory, `adult.arff` | 20.4 MiB | 4.9 MiB |
 | Load time, `adult.arff` | 84 ms | 48 ms |
-| Test cases / assertions | 23 / 249 | 38 / 886 |
+| Test cases / assertions | 23 / 249 | 48 / 952 |
 | Line coverage | 96.2% | 100.0% |
 
 ### Module map
@@ -36,7 +42,7 @@ factorized in order of first appearance, rows with a missing value dropped.
 | `ArffFiles/ArffFiles.hpp` | 21 | Umbrella header; includes the other three |
 | `ArffFiles/ArffEncoder.hpp` | 110 | Categorical label ↔ integer code mapping |
 | `ArffFiles/ArffData.hpp` | 262 | Feature matrix + labels, layout-aware storage |
-| `ArffFiles/ArffFilesImpl.hpp` | 818 | Parsing, validation, encoding, summary |
+| `ArffFiles/ArffFilesImpl.hpp` | 1201 | Parsing, validation, encoding, summary |
 
 `ArffEncoder` and `BasicArffData<T>` have no dependency on the reader and can be
 used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
@@ -53,12 +59,13 @@ used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
 5. **Split off the class** — last, first, or by name; the rest are features.
 6. **Classify features** — `REAL`/`INTEGER`/`NUMERIC` are numeric, everything else
    categorical.
-7. **Stream the data section** — for each row: skip comments, `@` directives,
-   sparse `{...}` rows and rows with an unquoted `?` (counted in
-   `getMissingValueLines()`); otherwise tokenize, check the token count, convert
-   numerics and encode categoricals and the class on the spot, then append the
-   row to the matrix. Row count is checked against `DEFAULT_MAX_SAMPLES` as it
-   grows, so an oversized file is rejected without being read to the end.
+7. **Stream the data section** — for each row: skip comments, `@` directives and
+   rows with an unquoted `?` (counted in `getMissingValueLines()`); expand a
+   sparse `{...}` row against its defaults; otherwise tokenize. Then check the
+   token count, convert numerics and encode categoricals and the class on the
+   spot, and append the row to the matrix. The row count is checked against the
+   sample limit as it grows, so an oversized file is rejected without being read
+   to the end.
 
 ---
 
@@ -67,6 +74,10 @@ used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
 **Loading** — four `load()` overloads (class last/first, class by name, `const
 char*`, explicit layout) plus the fluent `withClassLast()`, `withClassFirst()`,
 `withClassNamed()`. All return `*this`.
+
+**Configuration** — `setLimits()`/`getLimits()` for the resource ceilings and
+`setUseDeclaredStates()`/`usesDeclaredStates()` for how categorical codes are
+assigned. Both return `*this`, so they chain into a `load()`.
 
 **Summary without loading** — four static `summary()` overloads returning
 `ArffSummary` (`numSamples`, `numFeatures`, `numClasses`,
@@ -81,7 +92,38 @@ It scans the file without building the matrix.
 **Move-out accessors** — `moveX()`, `moveY()`, `moveStates()`,
 `moveAttributes()`, `moveNumericAttributes()`. Independent of one another.
 
-**Static string helpers** — `trim()`, `split()`, `stateLabel()`.
+**Static helpers** — `trim()`, `split()`, `stateLabel()`, `parseNominalValues()`
+and `probeScalar()`.
+
+### Sparse rows
+
+A row of the form `{<index> <value>, ...}` is expanded against a defaults vector
+built once per load: `"0"` for a numeric attribute and the first value of the
+`{a,b,c}` declaration for a nominal one, which is what the ARFF specification
+prescribes for an omitted entry. Indices address the attributes as declared,
+class included. Dense and sparse rows mix freely, and `summary()` expands them
+the same way, so both entry points report the same sample count.
+
+Malformed rows are rejected rather than skipped: an entry without a value, an
+index that is not a number, and an index past the last attribute each raise
+`std::invalid_argument` naming the offending sample.
+
+### Categorical codes
+
+Codes follow first appearance by default, as in 1.x. `setUseDeclaredStates()`
+seeds each encoder from the attribute's `{a,b,c}` declaration instead, which
+makes codes reproducible across files that share a header and keeps
+declared-but-unused values visible in `getStates()`. It is opt-in precisely
+because it changes the codes.
+
+### Numeric conversion
+
+Values go through `std::from_chars`, which is locale-independent and rejects
+trailing garbage. Since the floating-point overloads arrived later than the
+integral ones — and some standard libraries ship them without advertising
+`__cpp_lib_to_chars`, libc++ 21 among them — availability is detected by
+overload resolution rather than by the feature macro, with a classic-locale
+stream as the fallback.
 
 ### Scalar type
 
@@ -110,6 +152,13 @@ just float's epsilon. What matters is whether the written decimal survives the
 round-trip, and it always does here. `ArffFilesD` exists for data that carries
 more than 7 significant digits.
 
+`probeScalar(file, maxRows)` applies exactly that test to a sample of the file
+and returns `Scalar::Float` or `Scalar::Double`, so the choice can be made from
+the data. Values with 6 or fewer significant digits are accepted without any
+conversion (FLT_DIG guarantees their round-trip); only longer ones are parsed to
+float, printed back as the shortest decimal that reproduces that float, and
+compared. The probe reports; it never switches types on its own.
+
 ### Error contract
 
 `std::invalid_argument` signals a problem with the file or the arguments:
@@ -134,25 +183,29 @@ sample-major copy) or `BasicArffData::getSample()`. `getY()` works under both.
 
 ## 3. Quality
 
-**Tests** — 38 test cases, 886 assertions, Catch2 3.8.1, ~2 s for a full
+**Tests** — 48 test cases, 952 assertions, Catch2 3.8.1, ~2 s for a full
 `make test` including the build. Five real datasets (iris, glass, diabetes,
 adult, kdd_JapaneseVowels) plus 13 hand-written malformed files under
 `tests/error_data/`. Two tests generate their input at run time to exercise the
 resource limits without committing large files.
 
-**Coverage** — 100.0% of 518 lines across the three implementation headers,
+**Coverage** — 100.0% of 686 lines across the three implementation headers,
 measured with `make coverage`:
 
 | File | Lines |
 |---|---|
 | `ArffData.hpp` | 100.0% (74/74) |
 | `ArffEncoder.hpp` | 100.0% (33/33) |
-| `ArffFilesImpl.hpp` | 100.0% (411/411) |
+| `ArffFilesImpl.hpp` | 100.0% (579/579) |
 
-Two notes on how that number is produced honestly. Clang attributes each
+Three notes on how that number is produced honestly. Clang attributes each
 function's exception landing pad to its closing brace and no test can execute
-that block, so the capture runs with `lcov --filter brace`, which drops lines
-holding nothing but a brace. And the run passes `--ignore-errors` for
+that block, so the capture runs with `lcov --filter brace,region`, which drops
+lines holding nothing but a brace — `region` has to be named explicitly because
+lcov drops it from the defaults as soon as `--filter` is given, and it is what
+honours `LCOV_EXCL_*` markers. Exactly one line carries such a marker: the
+branch taken when the standard library has no floating-point `std::to_chars`,
+unreachable on a charconv-capable toolchain. And the run passes `--ignore-errors` for
 `inconsistent`, `unsupported`, `format`, `mismatch` and `gcov`, all of which
 lcov 2.x raises on Catch2 headers and on the test file — files the `--remove`
 step discards anyway.
@@ -228,20 +281,18 @@ These are known and deliberate for 2.0.0, not defects.
 
 ### Format coverage
 
-- **Sparse ARFF (`{index value, ...}`) is unsupported.** Such rows are silently
-  skipped, so a fully sparse file parses as zero samples and then throws "No
-  data samples found in file". This is the largest functional gap.
 - **A missing value discards the whole row.** Any unquoted `?` drops the sample.
   There is no imputation, NaN, or mask policy. Since this release the loss is at
   least visible through `getMissingValueLines()`.
-- **Nominal declarations are ignored.** States come from the data, not from the
-  `{a,b,c}` in the header. A declared class that never appears in the data does
-  not exist as far as the library is concerned, and the integer codes depend on
-  row order, so two files with identical class sets can encode them differently.
+- **Sparse rows are expanded, not stored sparsely.** A sparse file costs the same
+  memory as its dense equivalent, since the matrix is dense either way.
 - **`date` and `string` attribute types are not modelled.** Anything that is not
   `REAL`/`INTEGER`/`NUMERIC` is treated as categorical and factorized.
 - **`@relation` and `@data` are not interpreted.** Any line that does not start
   with `@` is treated as data.
+- **Values are not checked against their declaration.** Even with
+  `setUseDeclaredStates()` on, a data value outside the declared `{a,b,c}` set is
+  accepted and appended to the state list rather than rejected.
 
 ### API and performance
 
@@ -252,13 +303,12 @@ These are known and deliberate for 2.0.0, not defects.
   view over the flat sample-major buffer.
 - **The raw text is gone.** Streaming removed `getLines()`; code that wanted the
   original rows has to read the file itself.
-- **Resource limits are compile-time constants.** A legitimately large dataset
-  requires recompiling the consumer.
-- **`std::stof` is locale-sensitive.** A file with comma decimal separators
-  parses differently depending on the process locale.
 - **Read-only.** There is no ARFF writer.
 - **Single-threaded.** Parsing is sequential; the reader is not thread-safe,
   though the static helpers are.
+- **A decimal-comma file still needs care.** Parsing is locale-independent now,
+  which means a file written with comma decimals is rejected rather than
+  misread — correct, but there is no option to accept that dialect.
 
 ---
 
@@ -266,58 +316,45 @@ These are known and deliberate for 2.0.0, not defects.
 
 Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
 
-### Done during 2.0.0
+### Folded into 2.0.0
 
-Three items that were on this list have already been built and are described
-above: the raw-text buffer is gone (streaming), the scalar type is a template
-parameter, and the missing-value loss is now visible through
-`getMissingValueLines()`.
+Everything that was drafted as a 2.1 milestone is in this release: sparse rows,
+configurable resource limits, locale-independent numeric conversion, nominal
+declarations honoured on request, and the `probeScalar()` helper. So are three
+earlier items — the raw-text buffer is gone, the scalar type is a template
+parameter, and missing-value loss is visible through `getMissingValueLines()`.
 
-### 2.1 — reach without breaking anything
+### 2.1 — wider use cases
 
-1. **Sparse ARFF support.** Closes the biggest format gap. Parse
-   `{index value, ...}` rows against the declared attribute count, defaulting
-   unlisted entries to zero. Additive; existing files behave identically.
-2. **Configurable resource limits.** An options struct or setters for the three
-   limits, defaulting to today's values. Removes the recompile-to-load-big-data
-   trap.
-3. **Locale-independent numeric parsing.** Replace `std::stof`/`std::stod` with
-   `std::from_chars`, which is locale-independent and measurably faster — the
-   conversion is now the hot loop, so this is the next real speed-up.
-4. **Honour nominal declarations.** Optionally seed the encoder from the
-   `{a,b,c}` in the header so codes are stable across files and declared-but-
-   absent classes still exist. Opt-in, since it changes the codes.
-5. **A `probeScalar()` helper.** Sample the first N rows and report whether
-   `float` reproduces every written decimal, so a caller can choose between
-   `ArffFiles` and `ArffFilesD` on evidence instead of by guess. The criterion is
-   the round-trip test used to produce the table in §2, not a decimal count.
-
-### 2.2 — wider use cases
-
-6. **A missing-value policy.** Choose between skip (today), imputation, or NaN
+1. **A missing-value policy.** Choose between skip (today), imputation, or NaN
    propagation, instead of the current fixed behaviour.
-7. **Zero-copy access to the sample-major buffer.** A span-like view avoiding the
+2. **Zero-copy access to the sample-major buffer.** A span-like view avoiding the
    `getData()` copy.
-8. **An ARFF writer.** Round-tripping a dataset is a common need and the metadata
-   to do it is already retained.
-9. **Reserve from the file size.** Estimate the row count from bytes ÷ average
+3. **An ARFF writer.** Round-tripping a dataset is a common need and the metadata
+   to do it is already retained, sparse output included.
+4. **Reserve from the file size.** Estimate the row count from bytes ÷ average
    row length and `reserveSamples()` up front, trading a cheap guess for fewer
    reallocations on large files.
+5. **Validate values against their declaration.** With `setUseDeclaredStates()`
+   on, optionally reject a value the header never declared instead of silently
+   extending the state list.
 
 ### 3.0 — if the API is opened again
 
-10. **Chunked loading**, yielding batches so a dataset need not fit in memory at
-    all — the streaming parser is already most of the way there.
-11. **Proper `date` and `string` attribute types**, rather than folding them into
-    the categorical path.
-12. **Split reader from storage in the public API**, so a consumer can parse
-    straight into its own container rather than copying out of ours.
+6. **Chunked loading**, yielding batches so a dataset need not fit in memory at
+   all — the streaming parser is already most of the way there.
+7. **Proper `date` and `string` attribute types**, rather than folding them into
+   the categorical path.
+8. **Split reader from storage in the public API**, so a consumer can parse
+   straight into its own container rather than copying out of ours.
+9. **A sparse storage backend**, so a sparse file costs sparse memory instead of
+   being expanded into a dense matrix.
 
 ### Tooling
 
-13. **A benchmark suite** in the style of the *fimdlp* project, so the numbers in
+10. **A benchmark suite** in the style of the *fimdlp* project, so the numbers in
     §4 are tracked rather than measured once.
-14. **CI running the test suite and the coverage gate** (`lcov
+11. **CI running the test suite and the coverage gate** (`lcov
     --fail-under-lines 100`) on every push, which would have caught the `moveX()`
     regression at the commit that introduced it.
 

@@ -86,7 +86,9 @@ coverage: ## Run tests with code coverage report
 	@# attributes the exception landing pad of a function to its final '}', and
 	@# no test can execute that block, so without the filter those lines would
 	@# sit permanently uncovered.
-	@cd $(f_debug) && lcov --capture --directory . --demangle-cpp --filter brace \
+	@# 'region' has to be listed too: lcov drops it from the defaults as soon as
+	@# --filter is given, and it is the filter that honours LCOV_EXCL_* markers.
+	@cd $(f_debug) && lcov --capture --directory . --demangle-cpp --filter brace,region \
 		--ignore-errors inconsistent,inconsistent \
 		--ignore-errors mismatch,mismatch \
 		--ignore-errors gcov,gcov \
