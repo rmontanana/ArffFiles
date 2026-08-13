@@ -1,0 +1,5 @@
+@relation t
+@attribute class {A,B}
+@data
+A
+B

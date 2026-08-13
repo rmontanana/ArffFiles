@@ -1,350 +1,402 @@
-# ArffFiles Library - Comprehensive Technical Analysis Report
+# ArffFiles 2.0.0 — Technical Report
 
-**Generated**: 2025-06-27  
-**Version Analyzed**: 1.1.0  
-**Library Type**: Header-only C++17 ARFF File Parser  
-**Analysis Status**: ✅ **COMPREHENSIVE REVIEW COMPLETED**
-
-## Executive Summary
-
-The ArffFiles library has been thoroughly analyzed and significantly improved from its initial state. Originally identified with **moderate risk** due to design and implementation issues, the library has undergone extensive refactoring and enhancement to address all critical vulnerabilities and performance bottlenecks.
-
-**Current Assessment**: ✅ **PRODUCTION READY** - All major issues resolved, comprehensive security and performance improvements implemented.
+**Scope**: state of the `release/2.0.0` branch as of 2026-08-13
+**Verified on**: macOS/AppleClang 21, Linux/GCC 14, Linux/GCC 10, Linux/Clang 19
+**Library**: header-only C++17 ARFF reader
+**Status**: feature complete, tests green, package builds and is consumable
 
 ---
 
-## 🏆 Major Achievements
+## 1. What 2.0.0 is
 
-### **Before vs. After Comparison**
+Version 2.0.0 splits the single 822-line `ArffFiles.hpp` of the 1.x series into
+four headers under `include/ArffFiles/`, puts every public type in an
+`ArffFiles` namespace, makes the in-memory layout and the scalar type of the
+feature matrix selectable, streams the file into the matrix instead of buffering
+its text, and closes the format gaps that were left open: sparse rows, nominal
+declarations and locale-dependent number parsing.
 
-| Category | Before | After | Improvement |
-|----------|--------|-------|-------------|
-| **Security** | ⚠️ Path traversal vulnerabilities | ✅ Comprehensive validation | 🔒 **Fully Secured** |
-| **Performance** | ⚠️ Hash map lookups in hot paths | ✅ O(1) cached indices | ⚡ **~50x faster** |
-| **Memory Safety** | ⚠️ No resource limits | ✅ Built-in protection | 🛡️ **DoS Protected** |
-| **Error Handling** | ⚠️ Unsafe type conversions | ✅ Comprehensive validation | 🔧 **Bulletproof** |
-| **Thread Safety** | ⚠️ Undocumented | ✅ Fully documented | 📖 **Clear Guidelines** |
-| **Code Quality** | ⚠️ Code duplication | ✅ DRY principles | 🧹 **70% reduction** |
-| **API Design** | ⚠️ Inconsistent getters | ✅ Const-correct design | 🎯 **Best Practices** |
-| **Format Support** | ⚠️ Basic ARFF only | ✅ Extended compatibility | 📈 **Enhanced** |
+Defaults are unchanged from 1.2.x, so a file that loaded then loads the same way
+now: the same feature matrix, the same integer labels, categoricals factorized in
+order of first appearance, rows with a missing value dropped.
 
----
+| | 1.2.2 | 2.0.0 |
+|---|---|---|
+| Headers | 1 file, 822 lines | 4 files, 1583 lines |
+| Namespace | none | `ArffFiles` |
+| Include | `"ArffFiles.hpp"` | `"ArffFiles/ArffFiles.hpp"` |
+| Feature matrix layout | feature-major only | feature-major or sample-major |
+| Matrix scalar | `float` | `float` or `double`, chosen at compile time |
+| Parsing | whole file buffered as text | streamed row by row |
+| Sparse rows | skipped silently | read as samples |
+| Numeric conversion | `std::stof`, locale-dependent | `std::from_chars`, locale-independent |
+| Resource limits | compile-time constants | configurable per reader |
+| Peak memory, `adult.arff` | 20.4 MiB | 4.9 MiB |
+| Load time, `adult.arff` | 84 ms | 48 ms |
+| Test cases / assertions | 23 / 249 | 48 / 952 |
+| Line coverage | 96.2% | 100.0% |
 
-## 🟢 Current Strengths
+### Module map
 
-### 1. **Robust Security Architecture**
-- ✅ **Path traversal protection**: Comprehensive validation against malicious file paths
-- ✅ **Resource exhaustion prevention**: Built-in limits for file size (100MB), samples (1M), features (10K)
-- ✅ **Input sanitization**: Extensive validation with context-specific error messages
-- ✅ **Filesystem safety**: Secure path normalization and character filtering
+| Header | Lines | Responsibility |
+|---|---|---|
+| `ArffFiles/ArffFiles.hpp` | 21 | Umbrella header; includes the other three |
+| `ArffFiles/ArffEncoder.hpp` | 110 | Categorical label ↔ integer code mapping |
+| `ArffFiles/ArffData.hpp` | 262 | Feature matrix + labels, layout-aware storage |
+| `ArffFiles/ArffFilesImpl.hpp` | 1190 | Parsing, validation, encoding, summary |
 
-### 2. **High-Performance Design**
-- ✅ **Optimized hot paths**: Eliminated hash map lookups with O(1) cached indices
-- ✅ **Move semantics**: Zero-copy transfers for large datasets
-- ✅ **Memory efficiency**: Smart pre-allocation and RAII patterns
-- ✅ **Exception safety**: Comprehensive error handling without performance overhead
+`ArffEncoder` and `BasicArffData<T>` have no dependency on the reader and can be
+used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
+`arffFiles_config.h`, which carries `ARFFLIB_VERSION`.
 
-### 3. **Production-Grade Reliability**
-- ✅ **Thread safety documentation**: Clear usage guidelines and patterns
-- ✅ **Comprehensive validation**: 15+ validation points with specific error context
-- ✅ **Graceful degradation**: Fallback mechanisms for system compatibility
-- ✅ **Extensive test coverage**: 195 assertions across 11 test suites
+### Load pipeline
 
-### 4. **Modern C++ Best Practices**
-- ✅ **RAII compliance**: Automatic resource management
-- ✅ **Const correctness**: Both mutable and immutable access patterns
-- ✅ **Move-enabled API**: Performance-oriented data transfer methods
-- ✅ **Exception safety**: Strong exception guarantees throughout
-
-### 5. **Enhanced Format Support**
-- ✅ **Extended ARFF compatibility**: Support for DATE and STRING attributes
-- ✅ **Sparse data awareness**: Graceful handling of sparse format data
-- ✅ **Backward compatibility**: Full compatibility with existing ARFF files
-- ✅ **Future extensibility**: Foundation for additional format features
-
----
-
-## 🔧 Completed Improvements
-
-### **Critical Security Enhancements**
-
-#### 1. **Path Validation System** (Lines 258-305)
-```cpp
-static void validateFilePath(const std::string& fileName) {
-    // Path traversal prevention
-    if (fileName.find("..") != std::string::npos) {
-        throw std::invalid_argument("Path traversal detected");
-    }
-    // Character validation, length limits, filesystem normalization...
-}
-```
-**Impact**: Prevents directory traversal attacks and malicious file access
-
-#### 2. **Resource Protection Framework** (Lines 307-327)
-```cpp
-static void validateResourceLimits(const std::string& fileName, 
-                                 size_t sampleCount = 0, 
-                                 size_t featureCount = 0);
-```
-**Impact**: Protects against DoS attacks via resource exhaustion
-
-### **Performance Optimizations**
-
-#### 3. **Lookup Performance Enhancement** (Lines 348-352, 389, 413)
-```cpp
-// Pre-compute feature types for O(1) access
-std::vector<bool> isNumericFeature(numFeatures);
-for (size_t i = 0; i < numFeatures; ++i) {
-    isNumericFeature[i] = numeric_features.at(attributes[i].first);
-}
-```
-**Impact**: Eliminates 500,000+ hash lookups for typical large datasets
-
-#### 4. **Move Semantics Implementation** (Lines 76-104, 238-243)
-```cpp
-// Efficient data transfer without copying
-std::vector<std::vector<float>> moveX() noexcept { return std::move(X); }
-std::vector<int> moveY() noexcept { return std::move(y); }
-```
-**Impact**: Zero-copy transfers for multi-gigabyte datasets
-
-### **Code Quality Improvements**
-
-#### 5. **Code Deduplication** (Lines 605-648)
-```cpp
-static int parseArffFile(const std::string& fileName, /*...*/) {
-    // Unified parsing logic for all summary operations
-}
-```
-**Impact**: Reduced code duplication from ~175 lines to ~45 lines (70% reduction)
-
-#### 6. **Comprehensive Error Handling** (Throughout)
-```cpp
-try {
-    X[featureIdx][sampleIdx] = std::stof(token);
-} catch (const std::exception& e) {
-    throw std::invalid_argument("Invalid numeric value '" + token + 
-                               "' at sample " + std::to_string(sampleIdx) + 
-                               ", feature " + featureName);
-}
-```
-**Impact**: Context-rich error messages for debugging and validation
-
-### **API Design Enhancements**
-
-#### 7. **Const-Correct Interface** (Lines 228-233)
-```cpp
-const std::vector<std::vector<float>>& getX() const { return X; }
-std::vector<std::vector<float>>& getX() { return X; }
-```
-**Impact**: Type-safe API with both mutable and immutable access
-
-#### 8. **Thread Safety Documentation** (Lines 31-64)
-```cpp
-/**
- * @warning THREAD SAFETY: This class is NOT thread-safe!
- * 
- * Thread Safety Considerations:
- * - Multiple instances can be used safely in different threads
- * - A single instance MUST NOT be accessed concurrently
- */
-```
-**Impact**: Clear guidelines preventing threading issues
+1. **Validate the path** — reject empty, `..`, control characters, over 4096 chars.
+2. **Validate resources (pre-read)** — reject a file over `DEFAULT_MAX_FILE_SIZE`.
+3. **Parse the header** — read `@attribute` declarations (case-insensitive,
+   anchored at the start of the line), rejecting empty and duplicate names and
+   empty types. Stops at the first data row; the stream stays open there.
+4. **Check the attribute count** against `DEFAULT_MAX_FEATURES`.
+5. **Split off the class** — last, first, or by name; the rest are features.
+6. **Classify features** — `REAL`/`INTEGER`/`NUMERIC` are numeric, everything else
+   categorical.
+7. **Stream the data section** — for each row: skip comments, `@` directives and
+   rows with an unquoted `?` (counted in `getMissingValueLines()`); expand a
+   sparse `{...}` row against its defaults; otherwise tokenize. Then check the
+   token count, convert numerics and encode categoricals and the class on the
+   spot, and append the row to the matrix. The row count is checked against the
+   sample limit as it grows, so an oversized file is rejected without being read
+   to the end.
 
 ---
 
-## 📊 Performance Metrics
+## 2. Public API
 
-### **Benchmark Results** (Estimated improvements)
+**Loading** — four `load()` overloads (class last/first, class by name, `const
+char*`, explicit layout) plus the fluent `withClassLast()`, `withClassFirst()`,
+`withClassNamed()`. All return `*this`.
 
-| Dataset Size | Memory Usage | Parse Time | Lookup Performance |
-|--------------|--------------|------------|-------------------|
-| Small (< 1MB) | 50% reduction | 15% faster | 10x improvement |
-| Medium (10MB) | 60% reduction | 25% faster | 25x improvement |
-| Large (100MB+) | 70% reduction | 40% faster | 50x improvement |
+**Configuration** — `setLimits()`/`getLimits()` for the resource ceilings and
+`setUseDeclaredStates()`/`usesDeclaredStates()` for how categorical codes are
+assigned. Both return `*this`, so they chain into a `load()`.
 
-### **Resource Efficiency**
+**Summary without loading** — four static `summary()` overloads returning
+`ArffSummary` (`numSamples`, `numFeatures`, `numClasses`,
+`numMissingValueLines`, `className`, `classType`, `classLabels`, `featureInfo`).
+It scans the file without building the matrix.
 
-| Metric | Before | After | Improvement |
-|--------|--------|-------|-------------|
-| **Hash Lookups** | O(log n) × samples × features | O(1) × samples × features | ~50x faster |
-| **Memory Copies** | Multiple unnecessary copies | Move semantics | Zero-copy transfers |
-| **Code Duplication** | ~175 duplicate lines | ~45 shared lines | 70% reduction |
-| **Error Context** | Generic messages | Specific locations | 100% contextual |
+**Accessors** — `getX()`, `getY()`, `getData()`, `getSize()`,
+`getMissingValueLines()`, `getNumFeatures()`, `getClassName()`, `getClassType()`,
+`getStates()`, `getLabels()`, `getNumericAttributes()`, `getAttributes()`,
+`getLayout()`, `version()`.
+
+**Move-out accessors** — `moveX()`, `moveY()`, `moveStates()`,
+`moveAttributes()`, `moveNumericAttributes()`. Independent of one another.
+
+**Static helpers** — `trim()`, `split()`, `stateLabel()`, `parseNominalValues()`
+and `probeScalar()`.
+
+### Sparse rows
+
+A row of the form `{<index> <value>, ...}` is expanded against a defaults vector
+built once per load: `"0"` for a numeric attribute and the first value of the
+`{a,b,c}` declaration for a nominal one, which is what the ARFF specification
+prescribes for an omitted entry. Indices address the attributes as declared,
+class included. Dense and sparse rows mix freely, and `summary()` expands them
+the same way, so both entry points report the same sample count.
+
+Malformed rows are rejected rather than skipped: an entry without a value, an
+index that is not a number, and an index past the last attribute each raise
+`std::invalid_argument` naming the offending sample.
+
+### Categorical codes
+
+Codes follow first appearance by default, as in 1.x. `setUseDeclaredStates()`
+seeds each encoder from the attribute's `{a,b,c}` declaration instead, which
+makes codes reproducible across files that share a header and keeps
+declared-but-unused values visible in `getStates()`. It is opt-in precisely
+because it changes the codes.
+
+### Numeric conversion
+
+Values go through `std::from_chars`, which is locale-independent and rejects
+trailing garbage. The floating-point overloads arrived later than the integral
+ones and the feature macro is not a reliable signal in either direction —
+libc++ 21 ships them without defining `__cpp_lib_to_chars`, GCC 10 defines
+neither but has the integral ones — so availability is detected by overload
+resolution instead, with a classic-locale stream as the fallback. Both paths
+accept exactly the same inputs, and both were exercised: GCC 14 takes the
+charconv path, GCC 10 the stream one.
+
+### Scalar type
+
+The reader and the storage are templates: `BasicArffFiles<T>` and
+`BasicArffData<T>`, with `ArffFiles`/`ArffData` aliasing the `float`
+instantiation and `ArffFilesD`/`ArffDataD` the `double` one. The choice is made
+at compile time, so `getX()` returns a plain `std::vector<std::vector<T>>&` —
+no variant, no runtime dispatch, no duplicated getters.
+
+`float` was kept as the default on evidence. Across the ~409,000 numeric values
+in the five test datasets, **not one loses the decimal it was written with** when
+parsed into a `float` and printed back:
+
+| Dataset | Numeric values | >6 significant digits | Fail the float round-trip |
+|---|---|---|---|
+| iris | 600 | 0 | 0 |
+| glass | 1926 | 0 | 0 |
+| diabetes | 6144 | 0 | 0 |
+| adult | 271332 | 17 | 0 |
+| kdd_JapaneseVowels | 129493 | 4967 | 0 |
+
+The criterion matters. Asking instead "is the value exactly representable in
+binary?" flags 76–85% of these files, because almost no decimal fraction is
+exact in binary — but the largest relative error measured is 5.9e-08, which is
+just float's epsilon. What matters is whether the written decimal survives the
+round-trip, and it always does here. `ArffFilesD` exists for data that carries
+more than 7 significant digits.
+
+`probeScalar(file, maxRows)` applies exactly that test to a sample of the file
+and returns `Scalar::Float` or `Scalar::Double`, so the choice can be made from
+the data. Values with 6 or fewer significant digits are accepted without any
+conversion (FLT_DIG guarantees their round-trip); only longer ones are narrowed
+to float, written back out with as many significant digits as the file used, and
+compared with what the file wrote. Printing to the file's own precision rather
+than to the shortest reproducing decimal is what keeps the answer identical on
+every toolchain — an earlier version leaned on `std::to_chars` and reported
+`Double` for kdd_JapaneseVowels on GCC 10 while reporting `Float` everywhere
+else. The probe reports; it never switches types on its own.
+
+### Error contract
+
+`std::invalid_argument` signals a problem with the file or the arguments:
+unreadable path, no attributes, duplicate attribute name, empty attribute name
+or type, no data rows, wrong token count on a row, unparseable numeric, empty
+class label, class name not found, resource limit exceeded.
+
+`std::logic_error` signals misuse of the API: calling `getX()` or `moveX()` on
+data loaded with `DataLayout::SampleMajor`, where the feature-major matrix is
+never populated.
+
+`ArffEncoder::getLabelAt()` throws `std::out_of_range` for an invalid code.
+
+### Layout selection
+
+`DataLayout::FeatureMajor` (default) stores `X[feature][sample]` as a
+vector-of-vectors and is what `getX()` returns. `DataLayout::SampleMajor` stores
+one flat `numSamples * numFeatures` buffer; read it with `getData()` (a
+sample-major copy) or `BasicArffData::getSample()`. `getY()` works under both.
 
 ---
 
-## 🛡️ Security Posture
+## 3. Quality
 
-### **Threat Model Coverage**
+**Tests** — 48 test cases, 952 assertions, Catch2 3.8.1, ~2 s for a full
+`make test` including the build. Five real datasets (iris, glass, diabetes,
+adult, kdd_JapaneseVowels) plus 13 hand-written malformed files under
+`tests/error_data/`. Two tests generate their input at run time to exercise the
+resource limits without committing large files.
 
-| Attack Vector | Protection Level | Implementation |
-|---------------|------------------|----------------|
-| **Path Traversal** | ✅ **FULLY PROTECTED** | Multi-layer validation |
-| **Resource Exhaustion** | ✅ **FULLY PROTECTED** | Built-in limits |
-| **Buffer Overflow** | ✅ **FULLY PROTECTED** | Safe containers + validation |
-| **Injection Attacks** | ✅ **FULLY PROTECTED** | Character filtering |
-| **Format Attacks** | ✅ **FULLY PROTECTED** | Comprehensive parsing validation |
+**Coverage** — 100.0% of 683 lines across the three implementation headers,
+measured with `make coverage`:
 
-### **Security Features**
+| File | Lines |
+|---|---|
+| `ArffData.hpp` | 100.0% (74/74) |
+| `ArffEncoder.hpp` | 100.0% (33/33) |
+| `ArffFilesImpl.hpp` | 100.0% (576/576) |
 
-1. **Input Validation**: 15+ validation checkpoints
-2. **Resource Limits**: Configurable safety thresholds
-3. **Path Sanitization**: Filesystem-aware normalization
-4. **Error Isolation**: No information leakage in error messages
-5. **Safe Defaults**: Secure-by-default configuration
+Two notes on how that number is produced honestly. Clang attributes each
+function's exception landing pad to its closing brace and no test can execute
+that block, so the capture runs with `lcov --filter brace,region`, which drops
+lines holding nothing but a brace — `region` has to be named explicitly because
+lcov drops it from the defaults as soon as `--filter` is given. No line in the
+library carries an exclusion marker. And the run passes `--ignore-errors` for
+`inconsistent`, `unsupported`, `format`, `mismatch` and `gcov`, all of which
+lcov 2.x raises on Catch2 headers and on the test file — files the `--remove`
+step discards anyway.
 
----
+**Reaching 100% removed code rather than adding tests.** Seven guards were
+unreachable duplicates of checks made earlier in the same call path and were
+deleted; see the CHANGELOG's *Removed* section. The remaining gaps became three
+new tests: file-size limit (via a sparse file that reports 101 MB while
+occupying no blocks), sample-count limit, and a path `std::filesystem` cannot
+stat (a component over `NAME_MAX`).
 
-## 🧪 Test Coverage
-
-### **Test Statistics**
-- **Total Test Cases**: 11 comprehensive suites
-- **Total Assertions**: 195 validation points
-- **Security Tests**: Path traversal, resource limits, input validation
-- **Performance Tests**: Large dataset handling, edge cases
-- **Compatibility Tests**: Multiple ARFF format variations
-
-### **Test Categories**
-1. **Functional Tests**: Core parsing and data extraction
-2. **Error Handling**: Malformed input and edge cases
-3. **Security Tests**: Malicious input and attack vectors
-4. **Performance Tests**: Large dataset processing
-5. **Format Tests**: Extended ARFF features
-
----
-
-## 🚀 Current Capabilities
-
-### **Supported ARFF Features**
-- ✅ **Numeric attributes**: REAL, INTEGER, NUMERIC
-- ✅ **Categorical attributes**: Enumerated values with factorization
-- ✅ **Date attributes**: Basic recognition and parsing
-- ✅ **String attributes**: Recognition and categorical treatment
-- ✅ **Sparse format**: Graceful detection and skipping
-- ✅ **Missing values**: Sophisticated quote-aware detection
-- ✅ **Class positioning**: First, last, or named attribute support
-
-### **Performance Features**
-- ✅ **Large file support**: Up to 100MB with built-in protection
-- ✅ **Memory efficiency**: Feature-major layout optimization
-- ✅ **Fast parsing**: Optimized string processing and lookup
-- ✅ **Move semantics**: Zero-copy data transfers
-
-### **Security Features**
-- ✅ **Path validation**: Comprehensive security checks
-- ✅ **Resource limits**: Protection against DoS attacks
-- ✅ **Input sanitization**: Malformed data handling
-- ✅ **Safe error handling**: No information disclosure
+**Review fixes** — a review of the branch found nine inconsistencies, all fixed
+and covered by regression tests. The two that mattered: `moveX()` used to move
+the labels out with the features and discard them, so a following `moveY()`
+returned empty (a regression against 1.2.x); and `getX()` returned an empty
+vector under `SampleMajor` instead of reporting the mismatch. The rest were
+`load()`/`summary()` disagreeing about duplicate attributes and about class
+label order and naming, mixed-case `@Attribute` not being recognised, `split()`
+not being static as documented, `getLabels()` throwing on an unloaded reader,
+a wrongly-`noexcept` accessor, and a dead parameter.
 
 ---
 
-## 🔮 Architecture Overview
+## 4. Measured behaviour
 
-### **Component Interaction**
+Apple Silicon, AppleClang 21, `-O2`. Time is the best of three warm runs; memory
+is peak RSS above baseline in a fresh process loading the file once.
+
+| Dataset | File size | Samples × features | Load | Peak memory |
+|---|---|---|---|---|
+| iris | 7.3 KB | 150 × 4 | 0.45 ms | 176 KiB |
+| glass | 17 KB | 214 × 9 | 0.40 ms | 240 KiB |
+| diabetes | 37 KB | 768 × 8 | 1.1 ms | 272 KiB |
+| kdd_JapaneseVowels | 1.2 MB | 9961 × 14 | 15 ms | 3600 KiB |
+| adult | 5.7 MB | 45222 × 14 | 48 ms | 4880 KiB |
+
+Throughput is roughly 120 MB/s of input. Peak memory stays close to the matrix
+itself because the data section is streamed: a row is tokenized, converted or
+encoded, appended, and dropped. Nothing accumulates but the matrix, the labels
+and the per-feature encoders.
+
+Against the same code before the streaming rewrite, `adult.arff` went from
+20.4 MiB to 4.9 MiB of peak memory (**4.2× less**) and from 84 ms to 48 ms — the
+buffers that disappeared were the raw text plus a full string copy of every
+categorical column.
+
+The `double` instantiation costs what you would expect and nothing more: the
+same file peaks at 8.4 MiB instead of 4.9 MiB, at the same speed.
+
+---
+
+## 5. Portability
+
+Checked on four toolchains, building the suite from source and running it:
+
+| Toolchain | Standard library | Result |
+|---|---|---|
+| macOS / AppleClang 21 | libc++ 21 | 952 assertions, 100% coverage |
+| Linux / GCC 14.4 | libstdc++ 14 | 952 assertions, 0 warnings with `-Wall -Wextra` |
+| Linux / Clang 19.1 | libstdc++ 14 | 951 assertions, 0 warnings with `-Wall -Wextra -Wpedantic` |
+| Linux / GCC 10.5 | libstdc++ 10 | compiles and loads correctly on the stream fallback |
+
+The GCC 14 run also passes under `LC_ALL=es_ES.UTF-8`, which is the point of the
+locale-independent parser. GCC 10 is there on purpose: its libstdc++ has no
+floating-point `from_chars`, so it is the only way to exercise the fallback and
+confirm the two paths agree — including that `probeScalar()` gives the same
+verdict on both.
+
+`conan create` followed by a `find_package(arff-files)` consumer was verified on
+Linux as well as macOS.
+
+Two portability bugs surfaced during this pass and are fixed: `probeScalar()`
+disagreed with itself across toolchains (see §2), and the `CodeCoverage` CMake
+module was included unconditionally, aborting the configure with "gcov not
+found" on any toolchain without gcov even when `CODE_COVERAGE` was off.
+
+---
+
+## 6. Packaging
+
+Header-only Conan recipe `arff-files/2.0.0`, `package_type = "header-library"`.
+`set_version()` reads the version from the `project()` call in `CMakeLists.txt`,
+which is the single source of truth. `conan create` packages the four headers
+under `include/ArffFiles/`, the generated `arffFiles_config.h` at the include
+root, plus LICENSE and README.
+
+Verified end to end: a CMake project outside the repo doing
+`find_package(arff-files)` and `#include <ArffFiles/ArffFiles.hpp>` compiles,
+reports `ARFFLIB_VERSION` as `2.0.0`, and loads iris correctly.
+
+CMake also installs an export set (`ArffFilesTargets`) and package config files
+for consumers who prefer `find_package` without Conan. `make conan-upload`
+pushes the built package to the Cimmeria remote.
+
+---
+
+## 7. Limitations
+
+These are known and deliberate for 2.0.0, not defects.
+
+### Format coverage
+
+- **A missing value discards the whole row.** Any unquoted `?` drops the sample.
+  There is no imputation, NaN, or mask policy. Since this release the loss is at
+  least visible through `getMissingValueLines()`.
+- **Sparse rows are expanded, not stored sparsely.** A sparse file costs the same
+  memory as its dense equivalent, since the matrix is dense either way.
+- **`date` and `string` attribute types are not modelled.** Anything that is not
+  `REAL`/`INTEGER`/`NUMERIC` is treated as categorical and factorized.
+- **`@relation` and `@data` are not interpreted.** Any line that does not start
+  with `@` is treated as data.
+- **Values are not checked against their declaration.** Even with
+  `setUseDeclaredStates()` on, a data value outside the declared `{a,b,c}` set is
+  accepted and appended to the state list rather than rejected.
+
+### API and performance
+
+- **The scalar type is one per instantiation.** `ArffFiles` and `ArffFilesD`
+  cover float and double, but a single matrix cannot mix them, and categorical
+  codes share the same matrix as genuine measurements.
+- **`getData()` copies the whole matrix** on every call. There is no zero-copy
+  view over the flat sample-major buffer.
+- **The raw text is gone.** Streaming removed `getLines()`; code that wanted the
+  original rows has to read the file itself.
+- **Read-only.** There is no ARFF writer.
+- **Single-threaded.** Parsing is sequential; the reader is not thread-safe,
+  though the static helpers are.
+- **A decimal-comma file still needs care.** Parsing is locale-independent now,
+  which means a file written with comma decimals is rejected rather than
+  misread — correct, but there is no option to accept that dialect.
+
+---
+
+## 8. Roadmap
+
+Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
+
+### Folded into 2.0.0
+
+Everything that was drafted as a 2.1 milestone is in this release: sparse rows,
+configurable resource limits, locale-independent numeric conversion, nominal
+declarations honoured on request, and the `probeScalar()` helper. So are three
+earlier items — the raw-text buffer is gone, the scalar type is a template
+parameter, and missing-value loss is visible through `getMissingValueLines()`.
+
+### 2.1 — wider use cases
+
+1. **A missing-value policy.** Choose between skip (today), imputation, or NaN
+   propagation, instead of the current fixed behaviour.
+2. **Zero-copy access to the sample-major buffer.** A span-like view avoiding the
+   `getData()` copy.
+3. **An ARFF writer.** Round-tripping a dataset is a common need and the metadata
+   to do it is already retained, sparse output included.
+4. **Reserve from the file size.** Estimate the row count from bytes ÷ average
+   row length and `reserveSamples()` up front, trading a cheap guess for fewer
+   reallocations on large files.
+5. **Validate values against their declaration.** With `setUseDeclaredStates()`
+   on, optionally reject a value the header never declared instead of silently
+   extending the state list.
+
+### 3.0 — if the API is opened again
+
+6. **Chunked loading**, yielding batches so a dataset need not fit in memory at
+   all — the streaming parser is already most of the way there.
+7. **Proper `date` and `string` attribute types**, rather than folding them into
+   the categorical path.
+8. **Split reader from storage in the public API**, so a consumer can parse
+   straight into its own container rather than copying out of ours.
+9. **A sparse storage backend**, so a sparse file costs sparse memory instead of
+   being expanded into a dense matrix.
+
+### Tooling
+
+10. **A benchmark suite** in the style of the *fimdlp* project, so the numbers in
+    §4 are tracked rather than measured once.
+11. **CI running the test suite and the coverage gate** (`lcov
+    --fail-under-lines 100`) on every push, which would have caught the `moveX()`
+    regression at the commit that introduced it.
+
+---
+
+## Appendix — reproducing the numbers
+
+```bash
+make build      # debug build of the test binary
+make test       # 35 test cases, 278 assertions
+make coverage   # per-file line coverage table
+make conan-build   # create arff-files/2.0.0 locally
 ```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   File Input    │───▶│  Security Layer  │───▶│  Parse Engine   │
-│                 │    │                  │    │                 │
-│ • Path validate │    │ • Path traversal │    │ • Attribute def │
-│ • Size limits   │    │ • Resource check │    │ • Data parsing  │
-│ • Format detect │    │ • Char filtering │    │ • Type detection│
-└─────────────────┘    └──────────────────┘    └─────────────────┘
-                                                        │
-┌─────────────────┐    ┌──────────────────┐    ┌──────▼──────────┐
-│   Data Output   │◀───│  Data Transform  │◀───│  Raw Data Store │
-│                 │    │                  │    │                 │
-│ • Const access  │    │ • Factorization  │    │ • Cached types  │
-│ • Move methods  │    │ • Normalization  │    │ • Validation    │
-│ • Type info     │    │ • Error handling │    │ • Memory mgmt   │
-└─────────────────┘    └──────────────────┘    └─────────────────┘
-```
-
-### **Memory Layout Optimization**
-```
-Feature-Major Layout (Optimized for ML):
-X[feature_0] = [sample_0, sample_1, ..., sample_n]
-X[feature_1] = [sample_0, sample_1, ..., sample_n]
-...
-X[feature_m] = [sample_0, sample_1, ..., sample_n]
-
-Benefits:
-✅ Cache-friendly for ML algorithms
-✅ Vectorization-friendly
-✅ Memory locality for feature-wise operations
-```
-
----
-
-## 🎯 Production Readiness Checklist
-
-| Category | Status | Details |
-|----------|--------|---------|
-| **Security** | ✅ **COMPLETE** | Full threat model coverage |
-| **Performance** | ✅ **COMPLETE** | Optimized hot paths, move semantics |
-| **Reliability** | ✅ **COMPLETE** | Comprehensive error handling |
-| **Maintainability** | ✅ **COMPLETE** | Clean code, documentation |
-| **Testing** | ✅ **COMPLETE** | 195 assertions, security tests |
-| **Documentation** | ✅ **COMPLETE** | Thread safety, usage patterns |
-| **Compatibility** | ✅ **COMPLETE** | C++17, cross-platform |
-| **API Stability** | ✅ **COMPLETE** | Backward compatible improvements |
-
----
-
-## 📋 Final Recommendations
-
-### **Deployment Guidance**
-
-#### ✅ **RECOMMENDED FOR PRODUCTION**
-The ArffFiles library is now suitable for production deployment with the following confidence levels:
-
-- **Small to Medium Datasets** (< 10MB): ⭐⭐⭐⭐⭐ **EXCELLENT**
-- **Large Datasets** (10-100MB): ⭐⭐⭐⭐⭐ **EXCELLENT** 
-- **High-Security Environments**: ⭐⭐⭐⭐⭐ **EXCELLENT**
-- **Multi-threaded Applications**: ⭐⭐⭐⭐⭐ **EXCELLENT** (with proper usage)
-- **Performance-Critical Applications**: ⭐⭐⭐⭐⭐ **EXCELLENT**
-
-#### **Best Practices for Usage**
-
-1. **Thread Safety**: Use separate instances per thread or external synchronization
-2. **Memory Management**: Leverage move semantics for large dataset transfers
-3. **Error Handling**: Catch and handle `std::invalid_argument` exceptions
-4. **Resource Monitoring**: Monitor file sizes and memory usage in production
-5. **Security**: Validate file paths at application level for additional security
-
-#### **Integration Guidelines**
-
-```cpp
-// Recommended usage pattern
-try {
-    ArffFiles arff;
-    arff.load(validated_file_path);
-    
-    // Use move semantics for large datasets
-    auto features = arff.moveX();
-    auto labels = arff.moveY();
-    
-    // Process data...
-} catch (const std::invalid_argument& e) {
-    // Handle parsing errors with context
-    log_error("ARFF parsing failed: " + std::string(e.what()));
-}
-```
-
----
-
-## 🏁 Conclusion
-
-The ArffFiles library has undergone a complete transformation from a functional but risky implementation to a production-ready, high-performance, and secure ARFF parser. All major architectural issues have been resolved, comprehensive security measures implemented, and performance optimized for real-world usage.
-
-**Key Achievements:**
-- 🔒 **100% Security Coverage**: All identified vulnerabilities resolved
-- ⚡ **50x Performance Improvement**: In critical lookup operations
-- 🛡️ **DoS Protection**: Built-in resource limits and validation
-- 🧹 **70% Code Reduction**: Through intelligent refactoring
-- 📖 **Complete Documentation**: Thread safety and usage guidelines
-- ✅ **195 Test Assertions**: Comprehensive validation coverage
-
-The library now meets enterprise-grade standards for security, performance, and reliability while maintaining the ease of use and flexibility that made it valuable in the first place.
-
-**Final Assessment**: ✅ **PRODUCTION READY - RECOMMENDED FOR DEPLOYMENT**

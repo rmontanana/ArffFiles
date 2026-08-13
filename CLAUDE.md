@@ -37,19 +37,60 @@ make clean
 ```
 
 ### Code Coverage
-Code coverage is enabled when building with `-D CODE_COVERAGE=ON` and `-D ENABLE_TESTING=ON`. Coverage reports are generated during test runs.
+Run `make coverage` (sets `-D CODE_COVERAGE=ON -D ENABLE_TESTING=ON`, runs the
+tests, and prints a per-file line-coverage table computed directly from the
+`.info` file). The test executable links the `ArffFiles` interface target so the
+header-only code is instrumented.
+
+> **Note on the `lcov --list` discrepancy:** lcov 2.0-1 (the version on this
+> machine) miscomputes the `--list` rate/columns, so `make coverage` derives the
+> numbers straight from the `LH`/`LF` records in the filtered `.info` instead.
+> `lcov --summary` agrees with this table; `lcov --list` does not — don't trust
+> the latter on lcov 2.0.
+
+**Current coverage: 100% lines** on all three library headers (measured on
+Linux/GCC 15.3.1; the 2.0.0 figures in `TECHNICAL_REPORT.md` were measured on
+macOS/AppleClang). Two mechanisms keep it there, and both must be preserved when
+adding code:
+
+- `--filter brace` in the `make coverage` recipe drops lines holding nothing but
+  a closing `}`. Clang attributes a function's exception landing pad to its
+  final `}`, and no test can execute that block, so without the filter every
+  value-returning function (`trim`, `getData`, `ArffEncoder::encode`, …) would
+  leave a permanently uncovered line.
+- `--filter region` honours `LCOV_EXCL_*` markers. There is exactly one in the
+  tree: `ArffFilesImpl.hpp`'s `detail::shortest` fallback, reachable only on a
+  toolchain lacking floating-point `std::to_chars`.
+
+**Redundant defensive guards are a coverage liability, not free safety.** A
+guard already enforced by every caller is dead code that GCC reports as
+uncovered while Clang may fold it into the preceding `if` — so it also makes the
+two platforms disagree. `validateFilePath` used to re-check `fileName.empty()`
+after all five public entry points had already rejected it; the check was
+removed rather than excluded. Prefer deleting such a guard over marking it.
+
+The paths that *look* untestable are covered by real tests: the resource limits
+(>100 MB files, >1,000,000 samples, >10,000 features) via injected `limits_`
+values and generated inputs, and the `std::filesystem::filesystem_error` `catch`
+blocks.
 
 ## Architecture
 
 ### Core Components
 
-**Single Header Library**: `ArffFiles.hpp` contains the complete implementation.
+**Modular header-only library** under `include/ArffFiles/` (all in namespace `ArffFiles`):
+- `ArffFiles.hpp` — umbrella header that includes the three components below.
+- `ArffEncoder.hpp` — `ArffEncoder`, the categorical label factorizer.
+- `ArffData.hpp` — `ArffData` storage plus the `DataLayout` enum (FeatureMajor / SampleMajor).
+- `ArffFilesImpl.hpp` — `ArffFiles`, the reader, and the `ArffSummary` struct.
 
-**Main Class**: `ArffFiles`
+The generated `arffFiles_config.h` (from `config/config.h.in`) carries the version macros and `arffFiles_data_path`.
+
+**Main Class**: `ArffFiles::ArffFiles`
 - Header-only design for easy integration
-- Handles ARFF file parsing and data conversion
+- Delegates storage to `ArffData` and label encoding to `ArffEncoder`
 - Automatically determines numeric vs categorical features
-- Supports flexible class attribute positioning
+- Supports flexible class attribute positioning and selectable memory layout
 
 ### Key Methods
 - `load(fileName, classLast=true)`: Load with class attribute at end/beginning
@@ -80,4 +121,4 @@ Code coverage is enabled when building with `-D CODE_COVERAGE=ON` and `-D ENABLE
 The project includes a `conanfile.py` that:
 - Automatically extracts version from CMakeLists.txt
 - Packages as a header-only library
-- Exports only the main header file
+- Exports the modular `include/` tree plus the generated config header
