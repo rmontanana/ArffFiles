@@ -48,20 +48,31 @@ header-only code is instrumented.
 > `lcov --summary` agrees with this table; `lcov --list` does not — don't trust
 > the latter on lcov 2.0.
 
-**Current coverage: ~95% lines.** The remaining uncovered lines are unreachable
-by design and are intentionally left untested (no `LCOV_EXCL` markers, by
-project decision):
-- **Exception-cleanup landing pads** on the closing `}` of value-returning
-  functions (`trim`, `getData`, `ArffEncoder::encode`) — emitted by the
-  compiler, not reachable without throwing mid-function.
-- **Redundant defensive guards** already enforced upstream — e.g. the
-  "No attributes found" / empty-class-name throws inside `load()` (caught first
-  by `loadCommon`), the `feature == className_` `continue` (the class column is
-  removed before `preprocessDataset`), and the `numSamples == 0` /
-  `labelIndex < 0` / "Too many feature values" checks in `generateDataset`.
-- **Resource/filesystem safety paths** that need impractical inputs — files
-  >100 MB, >1,000,000 samples, and the `std::filesystem::filesystem_error`
-  `catch` blocks. The >10,000 feature limit *is* covered by a generated test.
+**Current coverage: 100% lines** on all three library headers (measured on
+Linux/GCC 15.3.1; the 2.0.0 figures in `TECHNICAL_REPORT.md` were measured on
+macOS/AppleClang). Two mechanisms keep it there, and both must be preserved when
+adding code:
+
+- `--filter brace` in the `make coverage` recipe drops lines holding nothing but
+  a closing `}`. Clang attributes a function's exception landing pad to its
+  final `}`, and no test can execute that block, so without the filter every
+  value-returning function (`trim`, `getData`, `ArffEncoder::encode`, …) would
+  leave a permanently uncovered line.
+- `--filter region` honours `LCOV_EXCL_*` markers. There is exactly one in the
+  tree: `ArffFilesImpl.hpp`'s `detail::shortest` fallback, reachable only on a
+  toolchain lacking floating-point `std::to_chars`.
+
+**Redundant defensive guards are a coverage liability, not free safety.** A
+guard already enforced by every caller is dead code that GCC reports as
+uncovered while Clang may fold it into the preceding `if` — so it also makes the
+two platforms disagree. `validateFilePath` used to re-check `fileName.empty()`
+after all five public entry points had already rejected it; the check was
+removed rather than excluded. Prefer deleting such a guard over marking it.
+
+The paths that *look* untestable are covered by real tests: the resource limits
+(>100 MB files, >1,000,000 samples, >10,000 features) via injected `limits_`
+values and generated inputs, and the `std::filesystem::filesystem_error` `catch`
+blocks.
 
 ## Architecture
 

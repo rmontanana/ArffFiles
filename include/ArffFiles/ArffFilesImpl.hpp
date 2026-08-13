@@ -888,11 +888,11 @@ namespace ArffFiles {
 
         // ==================== Validation ====================
 
+        // Every public entry point rejects an empty file name before reaching
+        // here (with the "File name cannot be empty" message the tests expect),
+        // so this helper only checks what those callers do not.
         static void validateFilePath(const std::string& fileName)
         {
-            if (fileName.empty()) {
-                throw std::invalid_argument("File path cannot be empty");
-            }
             if (fileName.find("..") != std::string::npos) {
                 throw std::invalid_argument("Path traversal detected in file path: " + fileName);
             }
