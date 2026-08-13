@@ -22,7 +22,7 @@ order of first appearance, rows with a missing value dropped.
 
 | | 1.2.2 | 2.0.0 |
 |---|---|---|
-| Headers | 1 file, 822 lines | 4 files, 1587 lines |
+| Headers | 1 file, 822 lines | 4 files, 1583 lines |
 | Namespace | none | `ArffFiles` |
 | Include | `"ArffFiles.hpp"` | `"ArffFiles/ArffFiles.hpp"` |
 | Feature matrix layout | feature-major only | feature-major or sample-major |
@@ -43,7 +43,7 @@ order of first appearance, rows with a missing value dropped.
 | `ArffFiles/ArffFiles.hpp` | 21 | Umbrella header; includes the other three |
 | `ArffFiles/ArffEncoder.hpp` | 110 | Categorical label ↔ integer code mapping |
 | `ArffFiles/ArffData.hpp` | 262 | Feature matrix + labels, layout-aware storage |
-| `ArffFiles/ArffFilesImpl.hpp` | 1194 | Parsing, validation, encoding, summary |
+| `ArffFiles/ArffFilesImpl.hpp` | 1190 | Parsing, validation, encoding, summary |
 
 `ArffEncoder` and `BasicArffData<T>` have no dependency on the reader and can be
 used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
