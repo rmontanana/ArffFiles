@@ -33,7 +33,12 @@ option(CODE_COVERAGE "Enable code coverage"                       OFF)
 # --------------
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules ${CMAKE_MODULE_PATH})
 include(AddGitSubmodule)
-include(CodeCoverage)
+# CodeCoverage aborts the configure when gcov is missing, so it is only pulled
+# in when coverage was actually asked for. Including it unconditionally broke
+# any build on a toolchain without gcov -- a clang-only image, for instance.
+if (CODE_COVERAGE)
+  include(CodeCoverage)
+endif (CODE_COVERAGE)
 
 # Subdirectories
 # --------------

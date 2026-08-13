@@ -73,7 +73,7 @@ TEST_CASE("Load Test", "[ArffFiles]")
         {"petallength", "REAL"},
         {"petalwidth", "REAL"}
     };
-    for (int i = 0; i < arff.getAttributes().size(); ++i) {
+    for (size_t i = 0; i < arff.getAttributes().size(); ++i) {
         REQUIRE(arff.getAttributes()[i].first == expected_attributes[i].first);
         REQUIRE(arff.getAttributes()[i].second == expected_attributes[i].second);
     }

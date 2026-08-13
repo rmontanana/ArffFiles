@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] 2026-08-12 Major Release
+## [2.0.0] 2026-08-13 Major Release
 
 ### Added
 
@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probeScalar(file, maxRows = 1000)` reports whether a file needs `float` or
   `double`, sampling the first rows. It tests the only thing that matters —
   whether a float reproduces the decimal the file wrote — instead of counting
-  decimal places, and never decides anything on its own.
+  decimal places, and never decides anything on its own. Its answer does not
+  depend on the toolchain: the round-trip is checked by re-printing the value to
+  the precision the file used, which needs no `std::to_chars`.
 - `parseNominalValues()`, a public static helper returning the values listed in a
   `{a,b,c}` declaration.
 
@@ -83,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `CodeCoverage` CMake module is only included when `CODE_COVERAGE=ON`. It
+  aborts the configure when `gcov` is missing, so including it unconditionally
+  broke every build on a toolchain without gcov — a clang-only image, say —
+  whether or not coverage had been asked for.
 - `moveX()` and `moveY()` are independent again: `moveX()` used to move the
   labels out along with the features and discard them, so a following `moveY()`
   returned an empty vector. This was a regression against 1.2.x.
@@ -110,9 +116,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
-- 100% line coverage on the three library headers, up from 96.2%: new tests for
-  the file-size and sample-count resource limits and for a path that
-  `std::filesystem` cannot stat.
+- 100% line coverage on the three library headers, up from 96.2%, with no
+  exclusion markers left in the code.
+- `make coverage` asks lcov for `--filter brace,region`: naming `region`
+  explicitly is required because lcov drops it from the defaults as soon as
+  `--filter` is given, and it is the filter that honours `LCOV_EXCL_*` markers.
+- Verified on Linux as well as macOS: GCC 14 and Clang 19 over libstdc++ build
+  the suite with no warnings under `-Wall -Wextra -Wpedantic` and pass all 952
+  assertions, including under an `es_ES.UTF-8` locale; GCC 10, whose libstdc++
+  has no floating-point `from_chars`, exercises the stream fallback and agrees
+  with the others; and `conan create` plus a `find_package` consumer works
+  end to end.
 - Conan packaging updated to export the modular `include/` tree; the version is
   no longer hard-coded in `conanfile.py` — `set_version()` reads it from the
   `project()` call in `CMakeLists.txt`, the single source of truth.

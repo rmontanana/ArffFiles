@@ -6,6 +6,7 @@
 #include <map>
 #include <sstream>
 #include <fstream>
+#include <iomanip>
 #include <cctype>
 #include <algorithm>
 #include <filesystem>
@@ -33,12 +34,13 @@ namespace ArffFiles {
     /**
      * @brief Number conversion that does not consult the process locale.
      *
-     * std::from_chars / std::to_chars gained their floating-point overloads
-     * later than the integral ones, and some standard libraries ship them
-     * without advertising `__cpp_lib_to_chars` -- libc++ 21 is one. So instead of
-     * trusting the feature macro, each helper is picked by overload resolution:
-     * the charconv version wins whenever the call actually compiles, and a
-     * classic-locale stream takes over when it does not.
+     * std::from_chars gained its floating-point overloads later than the
+     * integral ones, and some standard libraries ship them without advertising
+     * `__cpp_lib_to_chars` -- libc++ 21 is one, GCC 10 the other way round. So
+     * instead of trusting the feature macro, the parser is picked by overload
+     * resolution: the charconv version wins whenever the call actually
+     * compiles, and a classic-locale stream takes over when it does not. Both
+     * accept exactly the same inputs, trailing garbage included.
      *
      * The int/long parameter is only there to rank the overloads; callers pass 0.
      */
@@ -54,13 +56,6 @@ namespace ArffFiles {
             return result.ec == std::errc() && result.ptr == last;
         }
 
-        template <typename U>
-        auto shortestDecimal(char* first, char* last, U value, int)
-            -> decltype(std::to_chars(first, last, value), std::string())
-        {
-            auto result = std::to_chars(first, last, value);
-            return result.ec == std::errc() ? std::string(first, result.ptr) : std::string();
-        }
 #endif
 
         template <typename U>
@@ -72,24 +67,20 @@ namespace ArffFiles {
             return !stream.fail() && stream.eof();
         }
 
-        /** @brief Empty means "this build cannot print shortest decimals". */
-        template <typename U>
-        std::string shortestDecimal(char*, char*, U, long)
-        {
-            return std::string();
-        }
-
         template <typename U>
         bool parse(const std::string& text, U& out)
         {
             return parseNumber(text.data(), text.data() + text.size(), out, 0);
         }
 
+        /** @brief @p value written with @p digits significant digits, locale-free. */
         template <typename U>
-        std::string shortest(U value)
+        std::string format(U value, size_t digits)
         {
-            char buffer[64];
-            return shortestDecimal(buffer, buffer + sizeof(buffer), value, 0);
+            std::ostringstream stream;
+            stream.imbue(std::locale::classic());
+            stream << std::setprecision(static_cast<int>(digits)) << value;
+            return stream.str();
         }
 
     } // namespace detail
@@ -543,13 +534,19 @@ namespace ArffFiles {
          * @brief Does a float reproduce the decimal @p token was written with?
          *
          * FLT_DIG guarantees a round-trip for 6 significant digits, so anything
-         * shorter is accepted outright. Longer values get the exact test: parse
-         * to float, print the shortest decimal that reproduces that float, and
-         * compare it with the original as a number.
+         * shorter is accepted outright. Longer values get the real test: narrow
+         * the value to float, write it back out with as many significant digits
+         * as the file used, and see whether that is the number the file wrote.
+         *
+         * Printing to the token's own precision -- rather than to the shortest
+         * decimal that reproduces the float -- keeps the answer identical on
+         * every toolchain, including the ones whose standard library has no
+         * floating-point std::to_chars.
          */
         static bool floatKeepsDecimal(const std::string& token)
         {
-            if (significantDigits(token) <= 6) {
+            const size_t digits = significantDigits(token);
+            if (digits <= 6) {
                 return true;
             }
             float asFloat = 0.0f;
@@ -557,18 +554,10 @@ namespace ArffFiles {
             if (!detail::parse(token, asFloat) || !detail::parse(token, asDouble)) {
                 return true;   // not a number we can judge; leave it alone
             }
-            const std::string printed = detail::shortest(asFloat);
-            if (printed.empty()) {
-                // Reached only where the standard library lacks a floating-point
-                // std::to_chars, so no test on a charconv-capable toolchain can
-                // cover it. The exact check is unavailable there; answer with the
-                // wider type rather than risk losing digits.
-                return false;   // LCOV_EXCL_LINE
-            }
             // A failed re-parse leaves roundTripped at zero, which compares
             // unequal and so answers "float is not enough" -- the safe side.
             double roundTripped = 0.0;
-            detail::parse(printed, roundTripped);
+            detail::parse(detail::format(static_cast<double>(asFloat), digits), roundTripped);
             return roundTripped == asDouble;
         }
 

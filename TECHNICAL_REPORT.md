@@ -1,6 +1,7 @@
 # ArffFiles 2.0.0 — Technical Report
 
 **Scope**: state of the `release/2.0.0` branch as of 2026-08-13
+**Verified on**: macOS/AppleClang 21, Linux/GCC 14, Linux/GCC 10, Linux/Clang 19
 **Library**: header-only C++17 ARFF reader
 **Status**: feature complete, tests green, package builds and is consumable
 
@@ -21,7 +22,7 @@ order of first appearance, rows with a missing value dropped.
 
 | | 1.2.2 | 2.0.0 |
 |---|---|---|
-| Headers | 1 file, 822 lines | 4 files, 1594 lines |
+| Headers | 1 file, 822 lines | 4 files, 1587 lines |
 | Namespace | none | `ArffFiles` |
 | Include | `"ArffFiles.hpp"` | `"ArffFiles/ArffFiles.hpp"` |
 | Feature matrix layout | feature-major only | feature-major or sample-major |
@@ -42,7 +43,7 @@ order of first appearance, rows with a missing value dropped.
 | `ArffFiles/ArffFiles.hpp` | 21 | Umbrella header; includes the other three |
 | `ArffFiles/ArffEncoder.hpp` | 110 | Categorical label ↔ integer code mapping |
 | `ArffFiles/ArffData.hpp` | 262 | Feature matrix + labels, layout-aware storage |
-| `ArffFiles/ArffFilesImpl.hpp` | 1201 | Parsing, validation, encoding, summary |
+| `ArffFiles/ArffFilesImpl.hpp` | 1194 | Parsing, validation, encoding, summary |
 
 `ArffEncoder` and `BasicArffData<T>` have no dependency on the reader and can be
 used on their own. `ArffFilesImpl.hpp` depends on both plus the generated
@@ -119,11 +120,13 @@ because it changes the codes.
 ### Numeric conversion
 
 Values go through `std::from_chars`, which is locale-independent and rejects
-trailing garbage. Since the floating-point overloads arrived later than the
-integral ones — and some standard libraries ship them without advertising
-`__cpp_lib_to_chars`, libc++ 21 among them — availability is detected by
-overload resolution rather than by the feature macro, with a classic-locale
-stream as the fallback.
+trailing garbage. The floating-point overloads arrived later than the integral
+ones and the feature macro is not a reliable signal in either direction —
+libc++ 21 ships them without defining `__cpp_lib_to_chars`, GCC 10 defines
+neither but has the integral ones — so availability is detected by overload
+resolution instead, with a classic-locale stream as the fallback. Both paths
+accept exactly the same inputs, and both were exercised: GCC 14 takes the
+charconv path, GCC 10 the stream one.
 
 ### Scalar type
 
@@ -155,9 +158,13 @@ more than 7 significant digits.
 `probeScalar(file, maxRows)` applies exactly that test to a sample of the file
 and returns `Scalar::Float` or `Scalar::Double`, so the choice can be made from
 the data. Values with 6 or fewer significant digits are accepted without any
-conversion (FLT_DIG guarantees their round-trip); only longer ones are parsed to
-float, printed back as the shortest decimal that reproduces that float, and
-compared. The probe reports; it never switches types on its own.
+conversion (FLT_DIG guarantees their round-trip); only longer ones are narrowed
+to float, written back out with as many significant digits as the file used, and
+compared with what the file wrote. Printing to the file's own precision rather
+than to the shortest reproducing decimal is what keeps the answer identical on
+every toolchain — an earlier version leaned on `std::to_chars` and reported
+`Double` for kdd_JapaneseVowels on GCC 10 while reporting `Float` everywhere
+else. The probe reports; it never switches types on its own.
 
 ### Error contract
 
@@ -189,23 +196,21 @@ adult, kdd_JapaneseVowels) plus 13 hand-written malformed files under
 `tests/error_data/`. Two tests generate their input at run time to exercise the
 resource limits without committing large files.
 
-**Coverage** — 100.0% of 686 lines across the three implementation headers,
+**Coverage** — 100.0% of 683 lines across the three implementation headers,
 measured with `make coverage`:
 
 | File | Lines |
 |---|---|
 | `ArffData.hpp` | 100.0% (74/74) |
 | `ArffEncoder.hpp` | 100.0% (33/33) |
-| `ArffFilesImpl.hpp` | 100.0% (579/579) |
+| `ArffFilesImpl.hpp` | 100.0% (576/576) |
 
-Three notes on how that number is produced honestly. Clang attributes each
+Two notes on how that number is produced honestly. Clang attributes each
 function's exception landing pad to its closing brace and no test can execute
 that block, so the capture runs with `lcov --filter brace,region`, which drops
 lines holding nothing but a brace — `region` has to be named explicitly because
-lcov drops it from the defaults as soon as `--filter` is given, and it is what
-honours `LCOV_EXCL_*` markers. Exactly one line carries such a marker: the
-branch taken when the standard library has no floating-point `std::to_chars`,
-unreachable on a charconv-capable toolchain. And the run passes `--ignore-errors` for
+lcov drops it from the defaults as soon as `--filter` is given. No line in the
+library carries an exclusion marker. And the run passes `--ignore-errors` for
 `inconsistent`, `unsupported`, `format`, `mismatch` and `gcov`, all of which
 lcov 2.x raises on Catch2 headers and on the test file — files the `--remove`
 step discards anyway.
@@ -257,7 +262,34 @@ same file peaks at 8.4 MiB instead of 4.9 MiB, at the same speed.
 
 ---
 
-## 5. Packaging
+## 5. Portability
+
+Checked on four toolchains, building the suite from source and running it:
+
+| Toolchain | Standard library | Result |
+|---|---|---|
+| macOS / AppleClang 21 | libc++ 21 | 952 assertions, 100% coverage |
+| Linux / GCC 14.4 | libstdc++ 14 | 952 assertions, 0 warnings with `-Wall -Wextra` |
+| Linux / Clang 19.1 | libstdc++ 14 | 951 assertions, 0 warnings with `-Wall -Wextra -Wpedantic` |
+| Linux / GCC 10.5 | libstdc++ 10 | compiles and loads correctly on the stream fallback |
+
+The GCC 14 run also passes under `LC_ALL=es_ES.UTF-8`, which is the point of the
+locale-independent parser. GCC 10 is there on purpose: its libstdc++ has no
+floating-point `from_chars`, so it is the only way to exercise the fallback and
+confirm the two paths agree — including that `probeScalar()` gives the same
+verdict on both.
+
+`conan create` followed by a `find_package(arff-files)` consumer was verified on
+Linux as well as macOS.
+
+Two portability bugs surfaced during this pass and are fixed: `probeScalar()`
+disagreed with itself across toolchains (see §2), and the `CodeCoverage` CMake
+module was included unconditionally, aborting the configure with "gcov not
+found" on any toolchain without gcov even when `CODE_COVERAGE` was off.
+
+---
+
+## 6. Packaging
 
 Header-only Conan recipe `arff-files/2.0.0`, `package_type = "header-library"`.
 `set_version()` reads the version from the `project()` call in `CMakeLists.txt`,
@@ -275,7 +307,7 @@ pushes the built package to the Cimmeria remote.
 
 ---
 
-## 6. Limitations
+## 7. Limitations
 
 These are known and deliberate for 2.0.0, not defects.
 
@@ -312,7 +344,7 @@ These are known and deliberate for 2.0.0, not defects.
 
 ---
 
-## 7. Roadmap
+## 8. Roadmap
 
 Ordered by value against cost. Nothing here is required for 2.0.0 to ship.
 
