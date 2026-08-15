@@ -51,7 +51,12 @@ test: ## Run tests (opt="-s") to verbose output the tests
 
 conan-build: ## Build Conan package locally
 	@echo ">>> Building Conan package...";
-	@conan create . --profile default
+	@# -b missing: catch2 is a test_requires, so it is part of the graph even
+	@# though packaging never compiles the tests. ConanCenter has no binary for
+	@# every compiler/build_type combination a default profile may name (GCC 15,
+	@# for instance), and without this flag conan create aborts on the missing
+	@# binary instead of building it from source, as `make build` already does.
+	@conan create . --profile default -b missing
 	@echo ">>> Done";
 
 conan-upload: ## Upload the created package to the Cimmeria remote
