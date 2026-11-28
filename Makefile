@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
-.PHONY: help build test clean coverage conan-build conan-upload
+.PHONY: help build test clean coverage conan-create conan-build conan-upload
 
 f_debug = build_debug
 test_targets = unit_tests_arffFiles
@@ -49,8 +49,8 @@ test: ## Run tests (opt="-s") to verbose output the tests
 	done
 	@echo ">>> Done";
 
-conan-build: ## Build Conan package locally
-	@echo ">>> Building Conan package...";
+conan-create: ## Create the conan package (header-only, one package for Release and Debug)
+	@echo ">>> Creating the conan package...";
 	@# -b missing: catch2 is a test_requires, so it is part of the graph even
 	@# though packaging never compiles the tests. ConanCenter has no binary for
 	@# every compiler/build_type combination a default profile may name (GCC 15,
@@ -58,6 +58,8 @@ conan-build: ## Build Conan package locally
 	@# binary instead of building it from source, as `make build` already does.
 	@conan create . --profile default -b missing
 	@echo ">>> Done";
+
+conan-build: conan-create ## Former name of conan-create
 
 conan-upload: ## Upload the created package to the Cimmeria remote
 	@if [ -z "$(version)" ]; then echo ">>> Could not read the version from CMakeLists.txt"; exit 1; fi; \

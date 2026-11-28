@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Development tooling 2026-11-28
+
+The library, its version and the recipe revision do not change.
+
+### Changed
+
+- `make conan-create` creates the conan package, the same target name as in
+  BayesNet, mdlp, folding and PyClassifiers. `make conan-build` stays as an
+  alias. `make conan-upload` uploads it to the Cimmeria remote, as before.
+
 ## [2.0.0] 2026-08-13 Major Release
 
 ### Added
